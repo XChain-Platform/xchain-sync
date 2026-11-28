@@ -31,9 +31,11 @@ const util = new Utility();
 
 // Lightweight DB wrapper using raw mariadb pool (no circuit breaker)
 class TestDatabase {
-    constructor(pool, dbName) {
+    constructor(pool, dbName, network) {
         this.pool   = pool;
         this.dbName = dbName;
+        // The archive fold floor is per network; snapshot callers fall back to it.
+        this.network = network || 'regtest';
         this.transactionConnection = null;
     }
 
