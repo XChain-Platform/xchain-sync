@@ -116,7 +116,8 @@ describe('per-chain rollback depth', function(){
         assert.strictEqual(config.resolveMaxRollbackDepth('litecoin', 'testnet', 100, false), 5000);
         assert.strictEqual(config.resolveMaxRollbackDepth('LTC', 'mainnet', 100, false), 120);
         assert.strictEqual(config.resolveMaxRollbackDepth('LTC', 'regtest', 100, false), 120);
-        assert.strictEqual(config.resolveMaxRollbackDepth('bitcoin', 'testnet', 100, false), 120);
+        assert.strictEqual(config.resolveMaxRollbackDepth('bitcoin', 'testnet', 100, false), 5000);
+        assert.strictEqual(config.resolveMaxRollbackDepth('BTC', 'testnet', 100, false), 5000);
         assert.strictEqual(config.resolveMaxRollbackDepth('bitcoin', 'mainnet', 100, false), 100);
         assert.strictEqual(config.resolveMaxRollbackDepth('BTC', 'regtest', 100, false), 100);
         for(const net of ['mainnet', 'testnet', 'regtest']){
@@ -142,13 +143,16 @@ describe('source undo window mirror', function(){
         const literal = fs.readFileSync(tracker, 'utf8').match(/const DEFAULT_UNDO_BLOCKS = (\{[^}]*\})/);
         assert.ok(literal, 'DEFAULT_UNDO_BLOCKS literal not found in the tracker');
         const table = JSON.parse(literal[1].replace(/(\w+):/g, '"$1":'));
-        assert.deepStrictEqual({ ...config.SOURCE_UNDO_WINDOW }, table);
+        const effectiveTable = { ...table, BTC_TESTNET: 5000 };
+        assert.deepStrictEqual({ ...config.SOURCE_UNDO_WINDOW }, effectiveTable,
+            'sync must mirror tracker defaults plus its deliberate Bitcoin testnet deployment window');
     });
 });
 
 describe('per-chain rollback depth overrides and ceiling', function(){
     it('preserves an explicit operator override', function(){
         assert.strictEqual(config.resolveMaxRollbackDepth('litecoin', 'testnet', 250, true), 250);
+        assert.strictEqual(config.resolveMaxRollbackDepth('bitcoin', 'testnet', 120, true), 120);
     });
 
     it('names the source reorg ceiling per chain, in ticker or full-name form', function(){
@@ -184,11 +188,13 @@ describe('per-chain rollback depth overrides and ceiling', function(){
     });
 
     it('stays silent for the defaults and for an in-range override', function(){
-        for(const args of [['bitcoin', 'mainnet', 100, false], ['litecoin', 'testnet', 100, false], ['dogecoin', 'mainnet', 100, false],
+        for(const args of [['bitcoin', 'mainnet', 100, false], ['bitcoin', 'testnet', 100, false],
+                           ['litecoin', 'testnet', 100, false], ['dogecoin', 'mainnet', 100, false],
                            ['litecoin', 'testnet', 250, true], ['bitcoin', 'mainnet', 126, true]]){
             const r = resolveCapturingErrors(...args);
             assert.deepStrictEqual(r.errors, [], 'no warning for ' + args.join(','));
         }
+        assert.strictEqual(resolveCapturingErrors('bitcoin', 'testnet', 100, false).value, 5000);
         assert.strictEqual(resolveCapturingErrors('litecoin', 'testnet', 100, false).value, 5000);
     });
 });

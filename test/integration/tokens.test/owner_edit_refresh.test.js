@@ -126,7 +126,7 @@ describe('Integration: tokens owner refresh after an edit-ISSUE (xchain-indexer#
         for(let table of ['credits', 'debits', 'escrows'])
             assert.strictEqual(await testDb.getRowCount(sourceDb, table), 0);
 
-        let updated = await collectUpdatedRows(sourceDb, EDIT_BLOCK, EDIT_BLOCK, 6);
+        let updated = await collectUpdatedRows(sourceDb, EDIT_BLOCK, EDIT_BLOCK, 6, null, 'regtest');
         assert.ok(updated.tokens, 'the transfer block must carry the tokens row');
         assert.strictEqual(updated.tokens.length, 1);
         assert.strictEqual(Number(updated.tokens[0].owner_id), ids.new);
@@ -164,7 +164,7 @@ describe('Integration: tokens owner refresh, the windows that must stay quiet', 
         // was mutated and there is nothing to refresh.
         await seedIssue(sourceDb, ids, { action_index: 2, block_index: EDIT_BLOCK, transfer_id: ids.new, status_id: ids.invalid });
 
-        let updated = await collectUpdatedRows(sourceDb, EDIT_BLOCK, EDIT_BLOCK, 6);
+        let updated = await collectUpdatedRows(sourceDb, EDIT_BLOCK, EDIT_BLOCK, 6, null, 'regtest');
         assert.ok(!updated.tokens, 'an invalid ISSUE mutates nothing and must not re-emit the row');
     });
 
@@ -174,7 +174,8 @@ describe('Integration: tokens owner refresh, the windows that must stay quiet', 
 
         // The window the reporter polled through: every block after the transfer, none
         // of which touches the tick. The class is keyed on the edit's own block.
-        let updated = await collectUpdatedRows(sourceDb, EDIT_BLOCK + 1, EDIT_BLOCK + 24, 6);
+        let updated = await collectUpdatedRows(
+            sourceDb, EDIT_BLOCK + 1, EDIT_BLOCK + 24, 6, null, 'regtest');
         assert.ok(!updated.tokens, 'only the edit block re-emits the row');
     });
 });

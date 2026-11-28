@@ -1070,7 +1070,7 @@ function createApp(syncService, cfg, app = express()){
         try {
             // `chain` is the coin key (e.g. 'BTC'); the builder needs it to resolve the
             // frozen ACTIVATION_DELAY_BLOCKS for the in-place updated-rows channel.
-            await builder.streamIncrementalSnapshot(db, sinceBlock, res, chain, { skipLookups });
+            await builder.streamIncrementalSnapshot(db, sinceBlock, res, chain, { skipLookups, network });
         } catch(e){
             console.error('[API error] /snapshot/:dbType/:chain/:network/since/:blockHeight:', e);
             if(!res.headersSent)

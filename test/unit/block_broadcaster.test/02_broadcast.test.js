@@ -12,6 +12,7 @@ const assert = require('assert');
 const sinon  = require('sinon');
 const WebSocket = require('ws');
 const BlockBroadcaster = require('../../../src/server/block_broadcaster');
+const { getInfraTables } = require('../../../src/schema/replicated_tables');
 
 function mockWs(ip){
     let ws = {
@@ -138,6 +139,26 @@ describe('BlockBroadcaster', function(){
             broadcaster.broadcast('bitcoin', 'mainnet', event, new Set(['stakes']));
             let msg = JSON.parse(infra.send.firstCall.args[0]);
             assert.deepStrictEqual(Object.keys(msg.updated_rows), ['stakes']);
+        });
+
+        it('forwards durable tip markers and every infra repair journal', function(){
+            const infra = mockWs();
+            broadcaster.addSubscription(infra, mockReq('2.3.4.6'), 'bitcoin', 'mainnet');
+            infra._syncMode = 'infra-only';
+            const kept = ['blocks', 'sync_meta', 'actions', 'unstakes',
+                'capability_slash_debits', 'anchor_reward_reconcile_log', 'rollcall_absences'];
+            const data = { transactions: [{ tx_index: 1 }] };
+            for(const table of kept) data[table] = [{ marker: table }];
+            const event = { type: 'block', block_index: 9, data,
+                updated_rows: {
+                    unstakes: [{ action_index: 1 }],
+                    transactions: [{ tx_index: 1 }]
+                } };
+
+            broadcaster.broadcast('bitcoin', 'mainnet', event, getInfraTables('indexer'));
+            const msg = JSON.parse(infra.send.firstCall.args[0]);
+            assert.deepStrictEqual(Object.keys(msg.data).sort(), kept.sort());
+            assert.deepStrictEqual(Object.keys(msg.updated_rows), ['unstakes']);
         });
     });
 });

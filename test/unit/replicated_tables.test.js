@@ -11,6 +11,20 @@
 const assert = require('assert');
 const { getTopology, getReplicatedTables, getInfraTables } = require('../../src/schema/replicated_tables');
 
+function assertIndexerInfraCoverage(tables){
+    const infra = getInfraTables('indexer');
+    for(const t of ['stakes', 'delegations', 'validator_rewards', 'prices', 'reward_claims'])
+        assert.ok(infra.has(t), 'missing infra root ' + t);
+    for(const t of getTopology('indexer').index) assert.ok(infra.has(t), 'missing infra lookup ' + t);
+    assert.ok(infra.has('actions'), 'missing actions foreign-key target');
+    for(const t of ['unstakes', 'capability_slash_debits',
+                    'anchor_reward_reconcile_log', 'rollcall_absences'])
+        assert.ok(infra.has(t), 'missing infra repair journal ' + t);
+    for(const t of ['blocks', 'sync_meta'])
+        assert.ok(infra.has(t), 'missing infra durable tip marker ' + t);
+    for(const t of infra) assert.ok(tables.includes(t), 'non-replicated infra table ' + t);
+}
+
 describe('replicatedTables', function(){
 
     describe('getReplicatedTables (indexer)', function(){
@@ -25,12 +39,7 @@ describe('replicatedTables', function(){
                           'contract_stakes', 'attests']){
                 assert.ok(tables.includes(t), 'expected replicated set to include ' + t);
             }
-            const infra = getInfraTables('indexer');
-            for(const t of ['stakes', 'delegations', 'validator_rewards', 'prices', 'reward_claims'])
-                assert.ok(infra.has(t), 'missing infra root ' + t);
-            for(const t of getTopology('indexer').index) assert.ok(infra.has(t), 'missing infra lookup ' + t);
-            assert.ok(infra.has('actions'), 'missing actions foreign-key target');
-            for(const t of infra) assert.ok(tables.includes(t), 'non-replicated infra table ' + t);
+            assertIndexerInfraCoverage(tables);
         });
 
         it('includes the transparency log (sync_meta) in the completeness check', function(){

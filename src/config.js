@@ -101,10 +101,11 @@ const LTC_TESTNET_SOURCE_SAFE_REORG_DEPTH = 5006
 const BTC_TESTNET_SOURCE_SAFE_REORG_DEPTH = 5006
 
 // Source reorg recovery window per <TICK>_<NET>: the default replica depth never falls below it.
-// Mirrors xchain-utxo-tracker/src/chain/undo_blocks.js DEFAULT_UNDO_BLOCKS; replica_freshness.test.js pins the copy.
+// Mirror tracker defaults except where a deployment deliberately raises its effective window.
+// Pin the table and the Bitcoin testnet exception in replica_freshness.test.js.
 const SOURCE_UNDO_WINDOW = Object.freeze({
     BTC_MAINNET: 12,  LTC_MAINNET: 120, DOGE_MAINNET: 120,
-    BTC_TESTNET: 120, LTC_TESTNET: 5000, DOGE_TESTNET: 120,
+    BTC_TESTNET: 5000, LTC_TESTNET: 5000, DOGE_TESTNET: 120,
     BTC_REGTEST: 12,  LTC_REGTEST: 120, DOGE_REGTEST: 120
 })
 

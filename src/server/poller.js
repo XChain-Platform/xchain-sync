@@ -1387,7 +1387,8 @@ class ServerPoller {
                 // conn matters most HERE: these tables are exactly the ones mutated in
                 // place, so tip-reads (the pre-snapshot behavior) could stream a row's
                 // post-B state under block B's payload (deepdive H-P2).
-                let updated = await collectUpdatedRows(this.db, block_index, block_index, this.activationDelay, conn);
+                let updated = await collectUpdatedRows(
+                    this.db, block_index, block_index, this.activationDelay, conn, this.network);
                 if(updated && Object.keys(updated).length > 0)
                     payload.updated_rows = updated;
             } catch(e){

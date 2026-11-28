@@ -431,8 +431,9 @@ class ClientSync {
         // Per-chain subscribe mode: 'full' (default) or 'infra-only' (SYNC_MODE_<CHAIN>,
         // e.g. SYNC_MODE_DOGE=infra-only). Resolved ONCE here: the server filters an
         // infra-only subscriber's live blocks down to ServerPoller.infraTables (stakes,
-        // delegations, validator_rewards, prices, reward_claims + index tables), so the
-        // replica is deliberately incomplete and the apply-time VERIFY_* gates, which
+        // delegations, validator_rewards, prices, reward_claims, index tables, actions,
+        // repair journals, and blocks/sync_meta tip markers), so the replica is
+        // deliberately incomplete and the apply-time VERIFY_* gates, which
         // recompute consensus hashes / the state_hash / the SMT roots over the replica's
         // rows, cannot pass: the first filtered block would trip a DURABLE
         // local-recompute-divergence halt mislabelling a configured mode as corruption.
@@ -2252,14 +2253,20 @@ class ClientSync {
     // means "a reorg event was lost" became routine noise plus a redundant catch-up
     // that 404s at since = tip+1.
     //
-    // Call it AFTER any lookup re-page: until those index_* rows land, getBlockHashRow
-    // resolves NULL through a LEFT JOIN miss. A null row is not stored - lastHashes is
-    // left on the older block rather than nulled. The gap check reads only the height,
-    // so it keeps working whichever hashes the pair holds.
+    // Call it AFTER any lookup re-page. A LEFT JOIN miss returns a row with null hash
+    // fields, which the head guards treat as no evidence. An absent row or failed read
+    // clears lastHashes because stale hashes from another block would make an honest
+    // tip re-delivery look like a fork.
     async refreshTipHashes(){
         if(typeof this.lastAppliedBlock !== 'number') return;
-        let hashes = await this.db.getBlockHashRow(this.lastAppliedBlock);
-        if(hashes !== null) this.lastHashes = hashes;
+        try {
+            this.lastHashes = await this.db.getBlockHashRow(
+                this.lastAppliedBlock, null, { rethrow: true });
+        } catch(e){
+            this.lastHashes = null;
+            getLogger().warn('Could not refresh tip hashes at block ' + this.lastAppliedBlock +
+                '; treating the tip hash as unresolved: ' + (e && e.message ? e.message : String(e)));
+        }
     }
 
     strictPendingConfirmationHeights(){

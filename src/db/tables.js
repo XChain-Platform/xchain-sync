@@ -24,16 +24,13 @@ const lifecycle = require('../table_lifecycle');
 const { assertValidIdentifier } = require('./shared.js');
 const {
     archiveHeadPredicate,
-    ARCHIVE_HEAD_VERSIONS_SQL,
     ARCHIVE_CHUNK_HEIGHT_COL
 } = require('../consensus/state_hash');
+const { archiveHeadPickPredicate, foldArchiveHeadFloor } = require('../consensus/archive_head_pick');
 const tableReads      = require('./tables/table_reads.js');
 const tableStreaming  = require('./tables/table_streaming.js');
 const tableMutations  = require('./tables/table_mutations.js');
 const tableLifecycle  = require('./tables/table_lifecycle_ops.js');
-
-const ARCHIVE_HEAD_VERSION_WINDOW_SQL =
-    "WHERE p.version " + ARCHIVE_HEAD_VERSIONS_SQL + " AND " + ARCHIVE_CHUNK_HEIGHT_COL + " BETWEEN ? AND ?";
 
 const windowReads = {
 
@@ -290,19 +287,23 @@ const windowReads = {
      *
      * @param {number} from   first block of the window, inclusive
      * @param {number} to     last block of the window, inclusive
+     * @param {string} network network whose fold floor selects v3 archive rows
      * @param {object} [conn] a connection to read on, when the caller holds one
      * @returns {Promise<object[]>} the driver's row array
      */
-    async findInvalidArchiveHeadRows(from, to, conn){
-        const where = "WHERE " + archiveHeadPredicate('p') + " AND " +
-            ARCHIVE_HEAD_VERSION_WINDOW_SQL.slice("WHERE ".length);
+    async findInvalidArchiveHeadRows(from, to, network, conn){
+        if(typeof network !== 'string' || network.trim() === '')
+            throw new TypeError('findInvalidArchiveHeadRows requires a network');
+        const floor = foldArchiveHeadFloor(network.trim().toLowerCase(), 'DOGE');
+        const where = "WHERE " + archiveHeadPickPredicate('p') + " AND " +
+            archiveHeadPredicate('p') + " AND " + ARCHIVE_CHUNK_HEIGHT_COL + " BETWEEN ? AND ?";
         return await this.doQuery(
             "SELECT DISTINCT p.* FROM anchor_actions p " +
             "JOIN anchor_actions c ON c.version = 2 AND c.match_batch_seq = p.match_batch_seq " +
             "JOIN index_statuses ps ON ps.id = p.status_id AND ps.status = 'invalid_archive' " +
             "JOIN index_statuses cs ON cs.id = c.status_id AND cs.status = 'valid' " +
             where,
-            [from, to], conn);
+            [floor, from, to], conn);
     },
 
     /**
