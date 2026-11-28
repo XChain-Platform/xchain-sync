@@ -341,6 +341,8 @@
  *       payload shape, so an older follower can still store every streamed row.
  *       The same frontier date carries 2026-11-19-pending-hub-pushes-widen-payload,
  *       which widens the hub-push queue `pending_hub_pushes` that never rides the wire.
+ *       Its pin covers the file with its deploy-precondition header token, which matches
+ *       the indexer checksum rebaseline and leaves the ALTER TABLE body as accounted.
  *       Indexer stays at 24 and decoder stays at 5.
  *
  * MIGRATION_FRONTIER is the machine-readable half of that accounting: `through`
@@ -451,7 +453,7 @@ const MIGRATION_FRONTIER = {
             '2026-11-19-vote-watermark-action-index-idx.sql'
         ],
         hashes: {
-            '2026-11-19-pending-hub-pushes-widen-payload.sql': 'a3fbee1967cf769450c5fffff4188f18fac7287583a96efb505ad4564203b75f',
+            '2026-11-19-pending-hub-pushes-widen-payload.sql': 'e9aa269d9c32b3d7e78b2b507ad247f8e6881aae5da4481763b3e5354834b026',
             '2026-11-19-vote-watermark-action-index-idx.sql': 'cf86d73e231ffa9b2e4a58f20d70f5f2e820c8f4d0b4bf0d878dfd623f7b626f'
         },
         indexOnly: [
