@@ -80,6 +80,24 @@ module.exports = {
     },
 
     /**
+     * One page of an append-only lookup table after an id cursor.
+     *
+     * @param {string} table
+     * @param {string} col the cursor column
+     * @param {number} after the last cursor value already read
+     * @param {number} limit the page size
+     * @param {object} [conn] a connection to read on, when the caller holds one
+     * @returns {Promise<object[]>} the driver's row array
+     */
+    async findLookupPageAfter(table, col, after, limit, conn){
+        return await this.doQueryStrict(
+            "SELECT * FROM `" + table + "` WHERE `" + col + "` > ? ORDER BY `" + col + "` ASC LIMIT ?",
+            [after, limit],
+            conn
+        );
+    },
+
+    /**
      * The current tokens row of every tick with a valid `issues` row in this
      * window. `issues` stores every ISSUE, valid or not, and only a valid one
      * reaches createToken, so the status join keeps an invalid edit from
