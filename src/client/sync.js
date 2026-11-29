@@ -28,6 +28,7 @@
 
 const WebSocket   = require('ws');
 const axios       = require('axios');
+const crypto      = require('crypto');
 const zlib        = require('zlib');
 const fs          = require('fs');
 const path        = require('path');
@@ -1701,6 +1702,101 @@ class ClientSync {
         }
     }
 
+    snapshotContentQuorumActive(snapshotData){
+        return this.sourceQuorumActive() && this.activeSourceCount() >= 3 &&
+            snapshotData && snapshotData.tables && typeof snapshotData.tables === 'object' &&
+            !Array.isArray(snapshotData.tables);
+    }
+
+    snapshotContentDigest(snapshotData){
+        const canonicalValue = value => {
+            if(value === null || typeof value !== 'object') return JSON.stringify(value);
+            if(Array.isArray(value)) return '[' + value.map(canonicalValue).join(',') + ']';
+            return '{' + Object.keys(value).sort().map(key =>
+                JSON.stringify(key) + ':' + canonicalValue(value[key])).join(',') + '}';
+        };
+        const hash = crypto.createHash('sha256');
+        hash.update(canonicalValue({
+            schema_version: snapshotData.schema_version,
+            block_height: snapshotData.block_height
+        }));
+        for(const table of Object.keys(snapshotData.tables).sort()){
+            const rows = snapshotData.tables[table];
+            hash.update(JSON.stringify(table));
+            if(!Array.isArray(rows)){
+                hash.update(canonicalValue(rows));
+                continue;
+            }
+            const xor = Buffer.alloc(32);
+            const sum = Buffer.alloc(32);
+            for(const row of rows){
+                const rowHash = crypto.createHash('sha256').update(canonicalValue(row)).digest();
+                let carry = 0;
+                for(let i = 31; i >= 0; i--){
+                    xor[i] ^= rowHash[i];
+                    const total = sum[i] + rowHash[i] + carry;
+                    sum[i] = total & 0xff;
+                    carry = total >>> 8;
+                }
+            }
+            hash.update(String(rows.length));
+            hash.update(xor);
+            hash.update(sum);
+        }
+        return hash.digest('hex');
+    }
+
+    async bootstrapSnapshotQuorum(snapshotSourceIndex, snapshotData){
+        if(!this.snapshotContentQuorumActive(snapshotData))
+            return { sourceIndex: snapshotSourceIndex, snapshotData };
+
+        const needed = this.effectiveQuorum();
+        const groups = new Map();
+        const addVote = (sourceIndex, candidate) => {
+            const digest = this.snapshotContentDigest(candidate);
+            let group = groups.get(digest);
+            if(!group){
+                group = { digest, sourceIndex, snapshotData: candidate, voters: [] };
+                groups.set(digest, group);
+            }
+            group.voters.push(sourceIndex);
+            return group;
+        };
+
+        let winner = addVote(snapshotSourceIndex, snapshotData);
+        if(winner.voters.length >= needed) return winner;
+
+        for(const sourceIndex of this.bootstrapPeerIndices(snapshotSourceIndex)){
+            try {
+                const candidate = await this.bootstrapDownloadSnapshot(this.sources[sourceIndex]);
+                if(!this.snapshotContentQuorumActive(candidate)){
+                    getLogger().warn('Bootstrap snapshot from ' + this.sources[sourceIndex] +
+                        ' is malformed and cannot vote in the content quorum');
+                    continue;
+                }
+                winner = addVote(sourceIndex, candidate);
+                if(winner.voters.length >= needed){
+                    for(const group of groups.values()){
+                        if(group.digest === winner.digest) continue;
+                        for(const dissenter of group.voters){
+                            getLogger().warn('Refusing bootstrap snapshot content from ' + this.sources[dissenter] +
+                                ': it disagrees with the ' + needed + '-source quorum at block ' +
+                                winner.snapshotData.block_height);
+                            this.strikeSource(dissenter, winner.snapshotData.block_height);
+                        }
+                    }
+                    return winner;
+                }
+            } catch(e){
+                getLogger().warn(util.format('Bootstrap snapshot content vote failed from ' +
+                    this.sources[sourceIndex] + ':', e));
+            }
+        }
+
+        throw new Error('Bootstrap snapshot content quorum not reached: no identical payload from ' +
+            needed + ' of ' + this.activeSourceCount() + ' active sources');
+    }
+
     async bootstrapApplySnapshot(snapshotData, sourceIndex){
         const height = snapshotData && snapshotData.block_height;
         if(!Number.isSafeInteger(height) || height < 0){
@@ -1812,8 +1908,19 @@ class ClientSync {
 
         getLogger().info('Downloading full snapshot from ' + source + '...');
         try {
-            const snapshotData = await this.bootstrapDownloadSnapshot(source);
+            let snapshotData = await this.bootstrapDownloadSnapshot(source);
             if(this._stopping) return 'stopped';
+            const quorum = await this.bootstrapSnapshotQuorum(sourceIndex, snapshotData);
+            snapshotData = quorum.snapshotData;
+            const sourceChanged = quorum.sourceIndex !== sourceIndex;
+            sourceIndex = quorum.sourceIndex;
+            source = this.sources[sourceIndex];
+            if(this._stopping) return 'stopped';
+            if(sourceChanged){
+                await this.fetchAndApplySchema(source);
+                if(this._stopping) return 'stopped';
+                if(this._halted) return false;
+            }
             const applyResult = await this.bootstrapApplySnapshot(snapshotData, sourceIndex);
             if(applyResult === 'blocked') return applyResult;
             if(!applyResult) return false;
@@ -4940,6 +5047,12 @@ class ClientSync {
                 sourceHeight = seen.sourceHeight;
         }
         return { stale, secondsBehind, sourceHeight };
+    }
+
+    getReplicaApplyState(){
+        if(!this.applier || typeof this.applier.getReplicaApplyState !== 'function')
+            return { active: false, stalled: false, seconds: null };
+        return this.applier.getReplicaApplyState();
     }
 
     safeParse(s){ try { return JSON.parse(s); } catch(e){ return s; } }
