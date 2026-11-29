@@ -18,10 +18,7 @@ function assignState(state){
     ({ sync, db, config } = state);
 }
 
-describe('ClientSync live-follow merkle epoch catch-up', function(){
-    registerClientSyncHooks(assignState);
-
-    it('periodically catches up late epoch roots without a stream gap, overlap, or resume', async function(){
+async function testLiveFollowEpochCatchUp(){
         const clock = sinon.useFakeTimers();
         config.WS_STATUS_INTERVAL = 1000;
         sync.running = true;
@@ -77,5 +74,11 @@ describe('ClientSync live-follow merkle epoch catch-up', function(){
         await clock.tickAsync(1000);
         assert.strictEqual(sync.downloadIncrementalCatchUp.callCount, 1,
             'stopping the client must cancel periodic catch-up');
-    });
+}
+
+describe('ClientSync live-follow merkle epoch catch-up', function(){
+    registerClientSyncHooks(assignState);
+
+    it('periodically catches up late epoch roots without a stream gap, overlap, or resume',
+        testLiveFollowEpochCatchUp);
 });

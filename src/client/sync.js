@@ -2837,6 +2837,26 @@ class ClientSync {
         this._catchUpTipMoved = true;
     }
 
+    async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip){
+        let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
+            source, sinceBlock, refreshCurrentTip);
+        if(refreshCurrentTip && snapshotData.block_height === dbTip){
+            const epochSnapshot = {
+                schema_version: snapshotData.schema_version,
+                block_height: dbTip,
+                since_block: dbTip,
+                tables: { merkle_epochs: (snapshotData.tables && snapshotData.tables.merkle_epochs) || [] }
+            };
+            await this.applyIncrementalCatchUpUnderLock(epochSnapshot, dbTip, dbTip);
+            return null;
+        }
+        if(refreshCurrentTip){
+            sinceBlock = dbTip + 1;
+            ({ snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(source, sinceBlock));
+        }
+        return { snapshotData, skipLookups, sinceBlock };
+    }
+
     async runIncrementalCatchUp(refreshCurrentTip){
         // Use one active preferred source for the entire pass so download, recovery,
         // and optional verification share one upstream identity. An empty source list
@@ -2862,30 +2882,17 @@ class ClientSync {
             // event callers do not catch a rejection escaping the in-flight runner.
             const cursorGuard = { rowGeneration: this.rowGeneration(), reorgGeneration: this._reorgGeneration };
             dbTip = await this.db.getLastBlock(null, { rethrow: true });
-            let nextBlock = (dbTip === null ? 0 : dbTip) + 1;
-            sinceBlock = refreshCurrentTip && dbTip !== null ? dbTip : nextBlock;
+            sinceBlock = refreshCurrentTip && dbTip !== null ? dbTip : (dbTip === null ? 0 : dbTip) + 1;
 
             if(!(await this.prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard))) return;
 
             // A periodic live refresh includes the committed tip so its full-dump epoch
             // rows can converge; ordinary catch-up keeps the inclusive boundary above it.
-            let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
-                source, sinceBlock, refreshCurrentTip);
-
-            if(refreshCurrentTip && snapshotData.block_height === dbTip){
-                const epochSnapshot = {
-                    schema_version: snapshotData.schema_version,
-                    block_height: dbTip,
-                    since_block: dbTip,
-                    tables: { merkle_epochs: (snapshotData.tables && snapshotData.tables.merkle_epochs) || [] }
-                };
-                await this.applyIncrementalCatchUpUnderLock(epochSnapshot, dbTip, dbTip);
-                return;
-            }
-            if(refreshCurrentTip){
-                sinceBlock = nextBlock;
-                ({ snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(source, sinceBlock));
-            }
+            const downloaded = await this.downloadIncrementalCatchUpPass(
+                source, sinceBlock, dbTip, refreshCurrentTip);
+            if(!downloaded) return;
+            const { snapshotData, skipLookups } = downloaded;
+            sinceBlock = downloaded.sinceBlock;
 
             // Stop immediately when activation or fork handling consumes the pass.
             // Both checks occur before any later verification or decoder reconciliation.
