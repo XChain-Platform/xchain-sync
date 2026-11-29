@@ -17,7 +17,8 @@
 // applying no blocks at all, for as long as nobody read /status by hand.
 
 const assert = require('assert');
-const { buildHealthEntry, healthEntryDegraded } = require('../../src/api');
+const http = require('http');
+const { buildHealthEntry, healthEntryDegraded, createApp } = require('../../src/api');
 
 function mockService(clientState){
     return {
@@ -29,6 +30,66 @@ function mockService(clientState){
 const HEALTHY_DB = { circuitState: 'closed' };
 
 describe('/health halt verdict', function(){
+
+    it('degrades while an upstream replica database is stalled', function(){
+        let entry = buildHealthEntry(
+            mockService({
+                halted: false,
+                haltInfo: null,
+                upstreamReplica: { stale: true, secondsBehind: 900, sourceHeight: 812345 }
+            }),
+            'client', HEALTHY_DB, 'bitcoin', 'mainnet', 'indexer');
+
+        assert.strictEqual(entry.upstream_replica_stale, true);
+        assert.strictEqual(entry.upstream_replica_seconds_behind, 900);
+        assert.strictEqual(healthEntryDegraded(entry), true,
+            'a speaking source backed by a stalled replica database must degrade health');
+    });
+
+    it('keeps a measured-fresh upstream replica healthy', function(){
+        let entry = buildHealthEntry(
+            mockService({
+                halted: false,
+                haltInfo: null,
+                upstreamReplica: { stale: false, secondsBehind: 2, sourceHeight: 812345 }
+            }),
+            'client', HEALTHY_DB, 'bitcoin', 'mainnet', 'indexer');
+
+        assert.strictEqual(entry.upstream_replica_stale, false);
+        assert.strictEqual(entry.upstream_replica_seconds_behind, 2);
+        assert.strictEqual(healthEntryDegraded(entry), false);
+    });
+
+    it('returns HTTP 503 degraded while the upstream replica database is stalled', async function(){
+        const service = {
+            isReady: () => true,
+            getHubConfigAgeSeconds: () => 0,
+            getChains: () => [{ coin: 'bitcoin', network: 'mainnet', dbType: 'indexer' }],
+            getDatabase: () => HEALTHY_DB,
+            getPoller: () => null,
+            getClientSyncState: () => ({
+                halted: false,
+                haltInfo: null,
+                upstreamReplica: { stale: true, secondsBehind: 900, sourceHeight: 812345 }
+            })
+        };
+        const cfg = {
+            SYNC_MODE: 'client', SYNC_API_KEY: '', TRUST_PROXY: false,
+            SNAPSHOT_RATE_FULL: 100, SNAPSHOT_RATE_INCR: 100, TRANSPARENCY_RATE_LIMIT: 100
+        };
+        const server = http.createServer(createApp(service, cfg));
+        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        try {
+            const response = await fetch('http://127.0.0.1:' + server.address().port + '/health');
+            const body = await response.json();
+            assert.strictEqual(response.status, 503);
+            assert.strictEqual(body.status, 'degraded');
+            assert.strictEqual(body.databases[0].upstream_replica_stale, true);
+        } finally {
+            server.closeAllConnections();
+            await new Promise(resolve => server.close(resolve));
+        }
+    });
 
     it('degrades on a halted client and names the halt', function(){
         let entry = buildHealthEntry(

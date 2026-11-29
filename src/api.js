@@ -257,11 +257,16 @@ function buildHealthEntry(syncService, mode, db, coin, network, dbType){
     if(mode !== 'server' && typeof syncService.getClientSyncState === 'function'){
         let clientState = syncService.getClientSyncState(coin, network, dbType);
         let halted = !!(clientState && clientState.halted);
+        let upstream = clientState && clientState.upstreamReplica;
         entry.halted      = halted;
         entry.halt_reason = (halted && clientState.haltInfo) ? clientState.haltInfo.reason : null;
         entry.halt_block  = (halted && clientState.haltInfo) ? clientState.haltInfo.blockIndex : null;
         // false while the halt's sync_halt write has not landed (the client keeps retrying it).
         entry.halt_durable = halted ? clientState.haltDurable !== false : null;
+        entry.upstream_replica_stale = (upstream && typeof upstream.stale === 'boolean')
+            ? upstream.stale : null;
+        entry.upstream_replica_seconds_behind = (upstream && Number.isFinite(upstream.secondsBehind))
+            ? upstream.secondsBehind : null;
     }
     return entry;
 }
@@ -269,7 +274,8 @@ function buildHealthEntry(syncService, mode, db, coin, network, dbType){
 // Degraded verdict for one /health row. Kept beside the builder so the probe's
 // contract is one readable predicate rather than a condition spread over a loop.
 function healthEntryDegraded(entry){
-    return entry.circuit === 'open' || entry.poll_error_count > 0 || entry.halted === true;
+    return entry.circuit === 'open' || entry.poll_error_count > 0 || entry.halted === true ||
+        entry.upstream_replica_stale === true;
 }
 
 function clientMissingTables(syncService, chain, network, dbType){
