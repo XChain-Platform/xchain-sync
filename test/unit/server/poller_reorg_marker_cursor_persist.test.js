@@ -89,6 +89,10 @@ describe('ServerPoller durable REORG marker cursor @regression', function(){
         assert.strictEqual(state.get(key), '41');
         assert.deepStrictEqual(db.setSyncState.secondCall.args, [key, 41, undefined]);
     });
+});
+
+describe('ServerPoller durable REORG marker cursor initialization @regression', function(){
+    afterEach(function(){ sinon.restore(); });
 
     it('does not initialize from an unpersisted first cursor', async function(){
         const events = [{ id: 40, code: 'NOTICE', data: '{}' }];
