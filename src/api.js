@@ -1284,6 +1284,34 @@ function createApp(syncService, cfg, app = express()){
     // Decoder DB doesn't have synthetic chain-of-state hashes, so the
     // transparency log doesn't apply. Decoder requests return 400.
 
+    app.get('/transparency/:dbType/:chain/:network/source', transparencyLimiter, async (req, res) => {
+        if(cfg['SYNC_MODE'] !== 'server')
+            return res.status(403).json({ error: 'Transparency log only available in server mode', code: 'FORBIDDEN' });
+        if(req.params.dbType !== 'indexer')
+            return res.status(400).json({ error: 'Transparency log is indexer-only', code: 'BAD_REQUEST' });
+
+        const from = parseStrictUint(req.query.from);
+        const to = parseStrictUint(req.query.to);
+        const parsedLimit = parseStrictUint(req.query.limit);
+        if(!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from > to ||
+           Number.isNaN(parsedLimit) || parsedLimit === 0)
+            return res.status(400).json({ error: 'Invalid range or limit', code: 'BAD_REQUEST' });
+        const limit = Math.min(parsedLimit === null ? 100 : parsedLimit, 1000);
+
+        let { chain, network } = req.params;
+        let db = syncService.getDatabase(chain, network, 'indexer');
+        if(!db) return res.status(404).json({ error: 'Chain/network not found', code: 'NOT_FOUND' });
+
+        try {
+            let rows = await db.findSyncMetaRange(from, to, limit + 1);
+            let nextCursor = rows.length > limit ? rows[limit].block_index : null;
+            res.json({ rows: rows.slice(0, limit), next_cursor: nextCursor });
+        } catch(e){
+            console.error('[API error] /transparency/.../source:', e);
+            res.status(500).json({ error: 'Internal server error', code: 'INTERNAL_ERROR' });
+        }
+    });
+
     // GET /transparency/:dbType/:chain/:network/roots : transparency log entries
     app.get('/transparency/:dbType/:chain/:network/roots', transparencyLimiter, async (req, res) => {
         if(cfg['SYNC_MODE'] !== 'server')

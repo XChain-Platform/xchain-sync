@@ -121,6 +121,17 @@ module.exports = {
         );
     },
 
+    async findSyncMetaRange(startBlock, endBlock, limit){
+        return await this.doQuery(
+            `SELECT block_index, block_time, ledger_hash, actions_hash, contract_hash, logged_at
+             FROM sync_meta
+             WHERE block_index >= ? AND block_index <= ?
+             ORDER BY block_index ASC
+             LIMIT ?`,
+            [startBlock, endBlock, limit]
+        );
+    },
+
     // Decoder content hashes for one block range, in block order.
     async findBlockHashesBetween(startBlock, endBlock, conn){
         return await this.doQuery(
