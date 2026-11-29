@@ -249,6 +249,27 @@ const methods = {
     // cursor params stay honoured (filtered within the same single query) and
     // has_more is always false, so an old paging client simply completes its walk
     // in one round trip.
+    async readDispensersRows(db, conn, afterTx, afterAddr){
+        let reader = Object.create(db);
+        reader.doQueryStrict = (query, args) => db.doQueryStrict(query, args, conn);
+        if(Number.isFinite(afterTx) && Number.isFinite(afterAddr))
+            return await reader.findDispensersAfter(afterTx, afterAddr);
+        return await reader.findAllDispensers();
+    },
+
+    async readDispensersSnapshot(db, afterTx, afterAddr){
+        let conn = await db.beginReadSnapshot();
+        try {
+            let tip = await db.getLastBlockHashRow(conn, { rethrow: true });
+            let rows = await this.readDispensersRows(db, conn, afterTx, afterAddr);
+            await db.commitReadSnapshot(conn);
+            return { tip, rows };
+        } catch(e){
+            await db.rollbackReadSnapshot(conn);
+            throw e;
+        }
+    },
+
     async streamDispensers(db, afterTx, afterAddr, res){
         let dbType = (db && db.dbType) || 'indexer';
         if(dbType !== 'decoder'){
@@ -263,12 +284,11 @@ const methods = {
         // reconcile a success, wiping its table. doQueryStrict throws instead, the
         // route handler turns it into a 500, and the follower's reconcile catch leaves
         // the local rows intact.
-        let rows;
-        if(Number.isFinite(afterTx) && Number.isFinite(afterAddr)){
-            rows = await db.findDispensersAfter(afterTx, afterAddr);
-        } else {
-            rows = await db.findAllDispensers();
-        }
+        let snapshot = await this.readDispensersSnapshot(db, afterTx, afterAddr);
+        let rows = snapshot.rows;
+        let blockHeight = snapshot.tip ? Number(snapshot.tip.block_index) : null;
+        let blockHash = snapshot.tip && snapshot.tip.block_hash != null
+            ? String(snapshot.tip.block_hash) : null;
         let hasMore = false;
         let maxTx   = rows.length ? Number(rows[rows.length - 1].tx_index)   : (Number.isFinite(afterTx)   ? afterTx   : 0);
         let maxAddr = rows.length ? Number(rows[rows.length - 1].address_id) : (Number.isFinite(afterAddr) ? afterAddr : 0);
@@ -284,7 +304,8 @@ const methods = {
         // Backpressure + client-abort teardown (see streamTableRowsById).
         let writer = new SnapshotStreamWriter(gzip, res);
         try {
-            await writer.write('{"schema_version":' + schemaVersion + ',"max_tx":' + maxTx +
+            await writer.write('{"schema_version":' + schemaVersion + ',"block_height":' +
+                JSON.stringify(blockHeight) + ',"block_hash":' + JSON.stringify(blockHash) + ',"max_tx":' + maxTx +
                 ',"max_addr":' + maxAddr + ',"has_more":' + (hasMore ? 'true' : 'false') + ',"rows":[');
             for(let i = 0; i < rows.length; i++){
                 if(i > 0) await writer.write(',');
