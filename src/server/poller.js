@@ -426,16 +426,16 @@ class ServerPoller {
             forkBlock = forkBlock === null ? markerBlock : Math.min(forkBlock, markerBlock);
         }
 
-        if(forkBlock > this.lastPolledBlock){
-            await this.acknowledgeReorgMarkerCursor(newestEventId);
-            return false;
-        }
-
         logger.info('Indexer REORG marker detected for ' + this.chain + '/' + this.network +
             ' at block ' + forkBlock);
         if(this.transparencyLog)
             await this.transparencyLog.pruneFrom(forkBlock);
         this.broadcastReorg(forkBlock);
+        if(forkBlock > this.lastPolledBlock){
+            // Keep the cursor in place so this poll streams every replacement block.
+            await this.acknowledgeReorgMarkerCursor(newestEventId);
+            return false;
+        }
         this.lastPolledBlock = forkBlock - 1;
         this.lastPolledBlockHash = this.recentBroadcastHashes.has(this.lastPolledBlock)
             ? this.recentBroadcastHashes.get(this.lastPolledBlock)
