@@ -25,7 +25,7 @@ const { canonicalCheckpoint } = require('../../../src/checkpoint');
 const {
     hasSupersedeFields,
     supersedeSuffix,
-} = require('../../../src/client/supersede_suffix');
+} = require('../../../src/protocol/light_client/supersede_suffix');
 
 const digest = 'CD'.repeat(32);
 

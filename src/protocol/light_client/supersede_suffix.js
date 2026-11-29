@@ -12,15 +12,33 @@
  *
  **********************************************************************
  *
- * XChain Sync - checkpoint supersession suffix, at the SDK's path
+ * XChain Sync - checkpoint supersession suffix bytes
  *
- * src/checkpoint.js is a code-identical twin of the SDK copy, so its require
- * strings must match the SDK layout. The SDK keeps the suffix module here; the
- * sync implementation lives in src/client/supersede_suffix.js and is re-exported
- * so both requires resolve to one module.
+ * Pure field detection and serialization for a checkpoint supersession.
  *
  ********************************************************************/
 
 'use strict';
 
-module.exports = require('../../client/supersede_suffix.js');
+function hasSupersedeFields(cp) {
+    return !!cp && (cp.supersedes_from != null || cp.rules_digest != null);
+}
+
+function supersedeSuffix(cp) {
+    let hasFrom = !!cp && cp.supersedes_from != null;
+    let hasDigest = !!cp && cp.rules_digest != null;
+
+    if (!hasFrom && !hasDigest) return '';
+    if (!hasFrom || !hasDigest)
+        throw new Error('checkpoint supersession requires supersedes_from and rules_digest');
+
+    let from = Number(cp.supersedes_from);
+    if (!Number.isSafeInteger(from) || from < 0)
+        throw new Error('supersedes_from must be a non-negative safe integer');
+    if (typeof cp.rules_digest !== 'string' || !/^[0-9a-f]{64}$/i.test(cp.rules_digest))
+        throw new Error('rules_digest must be 64 hexadecimal characters');
+
+    return '|SUPERSEDE|' + from + '|' + cp.rules_digest.toLowerCase();
+}
+
+module.exports = { hasSupersedeFields, supersedeSuffix };
