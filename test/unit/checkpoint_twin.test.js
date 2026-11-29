@@ -33,14 +33,11 @@ const { assertMissingCommitments } = require('./checkpoint_twin.test/helpers/che
 // XCHAIN_REQUIRE_SIBLINGS=1 makes green-by-skip impossible.
 const SYNC_SRC = path.join(__dirname, '../../src');
 const SDK_SRC  = path.join(__dirname, '../../../xchain-sdk/src');
-// The three code files kept code-identical to the SDK copies. The CHECKPOINT_COMMITMENT
+// The four code files kept code-identical to the SDK copies. The CHECKPOINT_COMMITMENT
 // gate is a row in consensus/gate_registry/, whose part files are byte-checked against the
 // reference-impl in consensus_primitive_conformance.test.js, so they are not listed here.
-const TWINS =['checkpoint.js', 'consensus/stake_weighted_quorum.js', 'consensus/equivocation_header.js'];
-// Twins whose sync implementation sits at another path, as [path under xchain-sdk/src,
-// path under src]. checkpoint.js requires the suffix module at the SDK's path, where sync
-// keeps only a re-export, so the comparison targets the module that re-export loads.
-const MAPPED_TWINS = [['protocol/light_client/supersede_suffix.js', 'client/supersede_suffix.js']];
+const TWINS =['checkpoint.js', 'consensus/stake_weighted_quorum.js', 'consensus/equivocation_header.js',
+    'protocol/light_client/supersede_suffix.js'];
 
 // Cut unquoted // comments (tracking ' " ` quote state per line) so the two
 // sides compare on CODE. The prose is independently worded in both copies and
@@ -360,10 +357,9 @@ describe('vendored checkpoint verifier (twin conformance) @regression', function
     // backtracking URL-trim replaced with a loop, and commitmentMissing added to
     // module.exports. Neither touched canonicalCheckpoint, so nothing here went
     // red. This compares the whole file, code only, against the sibling.
-    for(const [sdkRel, file] of TWINS.map(f => [f, f]).concat(MAPPED_TWINS)){
-        const theirName = sdkRel === file ? 'copy' : 'src/' + sdkRel + ' copy';
-        it('src/' + file + ' is code-identical to the xchain-sdk ' + theirName + ' (comments excepted)', function(){
-            const theirs = path.join(SDK_SRC, sdkRel);
+    for(const file of TWINS){
+        it('src/' + file + ' is code-identical to the xchain-sdk copy (comments excepted)', function(){
+            const theirs = path.join(SDK_SRC, file);
             if(!skipOrFail(this, siblingCheckout(__dirname, theirs), 'the checkpoint twin guard')) return;
             const mine = codeOnly(fs.readFileSync(path.join(SYNC_SRC, file), 'utf8'));
             const sdk  = codeOnly(fs.readFileSync(theirs, 'utf8'));
@@ -371,16 +367,15 @@ describe('vendored checkpoint verifier (twin conformance) @regression', function
             const a = mine.split('\n'), b = sdk.split('\n');
             let at = 0;
             while(at < a.length && at < b.length && a[at] === b[at]) at++;
-            assert.fail('src/' + file + ' has drifted from the xchain-sdk ' + theirName + ' at code line ' + (at + 1)
+            assert.fail('src/' + file + ' has drifted from the xchain-sdk copy at code line ' + (at + 1)
                 + '\n  sync: ' + JSON.stringify(a[at])
                 + '\n  sdk : ' + JSON.stringify(b[at])
                 + '\nPort the edit to BOTH copies; this set carries one of the six XCHECKPOINT canonical builders.');
         });
     }
 
-    it('the SDK-path supersede_suffix module is a pure re-export of the compared sync implementation', function(){
-        assert.strictEqual(require('../../src/protocol/light_client/supersede_suffix.js'),
-            require('../../src/client/supersede_suffix.js'),
-            'src/checkpoint.js loads the SDK path, so it must stay a re-export of src/client/supersede_suffix.js');
+    it('the supersede_suffix implementation lives only at the SDK path', function(){
+        assert.strictEqual(fs.existsSync(path.join(SYNC_SRC, 'client/supersede_suffix.js')), false,
+            'the checkpoint supersession suffix must not have a second implementation under src/client');
     });
 });
