@@ -53,6 +53,9 @@ describe('ServerPoller durable REORG marker cursor @regression', function(){
         stopped.running = true;
         stopped.stop();
 
+        const key = 'server_reorg_marker_cursor:bitcoin:mainnet:indexer';
+        assert.ok(db.setSyncState.calledOnceWithExactly(key, 40, { rethrow: true }));
+
         events.push({
             id: 41,
             code: 'REORG',
@@ -76,7 +79,6 @@ describe('ServerPoller durable REORG marker cursor @regression', function(){
 
         await restarted.start();
 
-        const key = 'server_reorg_marker_cursor:bitcoin:mainnet:indexer';
         assert.ok(db.getContentIdWindowRows.calledOnceWithExactly('events', 40, 41));
         assert.ok(transparencyLog.pruneFrom.calledOnceWithExactly(75));
         assert.ok(broadcaster.broadcast.calledOnceWith('bitcoin', 'mainnet', sinon.match({
@@ -85,5 +87,25 @@ describe('ServerPoller durable REORG marker cursor @regression', function(){
         assert.strictEqual(restarted.lastPolledBlock, 74);
         assert.strictEqual(restarted.lastEventId, 41);
         assert.strictEqual(state.get(key), '41');
+        assert.deepStrictEqual(db.setSyncState.secondCall.args, [key, 41, undefined]);
+    });
+
+    it('does not initialize from an unpersisted first cursor', async function(){
+        const events = [{ id: 40, code: 'NOTICE', data: '{}' }];
+        const db = createDatabase(events, new Map());
+        db.setSyncState.callsFake(async (key, value, opts) => {
+            if(opts && opts.rethrow) throw new Error('write refused');
+            return false;
+        });
+        const poller = createPoller(db, { pruneFrom: sinon.stub().resolves() }, {
+            broadcast: sinon.stub(),
+            updateStatus: sinon.stub(),
+            getSubscriberCount: sinon.stub().returns(0)
+        });
+
+        await assert.rejects(() => poller.initializeReorgMarkerCursor(), /write refused/);
+
+        assert.strictEqual(poller.lastEventId, null);
+        assert.strictEqual(poller.reorgMarkerCursorInitialized, false);
     });
 });

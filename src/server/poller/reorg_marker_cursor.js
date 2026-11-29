@@ -24,11 +24,12 @@ function isDurable(poller){
         typeof poller.db.setSyncState === 'function';
 }
 
-// The write is fail-soft: the in-memory cursor still advances, and a lost write
-// only replays markers on the next start, which the prune and rewind path tolerates.
-async function writeCursor(poller, eventId){
+// Live writes are fail-soft: the in-memory cursor still advances, and a lost write
+// only replays markers on the next start. Startup passes strict write options so
+// polling cannot begin from a seed that was never persisted.
+async function writeCursor(poller, eventId, opts){
+    await poller.db.setSyncState(cursorKey(poller), eventId === null ? 0 : eventId, opts);
     poller.lastEventId = eventId;
-    await poller.db.setSyncState(cursorKey(poller), eventId === null ? 0 : eventId);
 }
 
 // With no usable stored cursor, a marker stamped at or after the newest sync_meta
@@ -56,7 +57,8 @@ async function resumeStoredCursor(poller, stored, newestEventId, logger){
     if(stored !== null)
         logger.warn('ServerPoller: stored events cursor ' + stored + ' is unusable against ' +
             latest + ' for ' + poller.chain + '/' + poller.network + '; reseeding');
-    await writeCursor(poller, await seedWithoutStoredCursor(poller, newestEventId, logger));
+    await writeCursor(poller, await seedWithoutStoredCursor(poller, newestEventId, logger),
+        { rethrow: true });
 }
 
 async function initializeReorgMarkerCursor(poller, logger){
