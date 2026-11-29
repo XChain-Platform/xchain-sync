@@ -28,9 +28,21 @@ describe('archive fold tables predicate', function () {
             }
         };
 
-        await TABLES.findInvalidArchiveHeadRows.call(database, 40, 60, connection);
+        await TABLES.findInvalidArchiveHeadRows.call(database, 40, 60, 'testnet', connection);
 
         assert.ok(captured.sql.includes('p.match_batch_seq IS NOT NULL AND p.version <> 2'));
-        assert.deepStrictEqual(captured.args, [40, 60]);
+        assert.ok(captured.sql.includes(
+            'p.version = 1 OR (p.version = 3 AND p.chain IS NULL AND p.block_index_doge >= ?)'));
+        assert.deepStrictEqual(captured.args, [67962387, 40, 60]);
+    });
+
+    it('uses the unarmed fold floor on mainnet and refuses a missing network', async function () {
+        let captured;
+        const database = { doQuery: async (sql, args) => { captured = { sql, args }; return []; } };
+        await TABLES.findInvalidArchiveHeadRows.call(database, 40, 60, 'mainnet', {});
+        assert.deepStrictEqual(captured.args, [9999999999, 40, 60]);
+        await assert.rejects(
+            TABLES.findInvalidArchiveHeadRows.call(database, 40, 60, null, {}),
+            /requires a network/);
     });
 });

@@ -426,16 +426,16 @@ class ServerPoller {
             forkBlock = forkBlock === null ? markerBlock : Math.min(forkBlock, markerBlock);
         }
 
-        if(forkBlock > this.lastPolledBlock){
-            await this.acknowledgeReorgMarkerCursor(newestEventId);
-            return false;
-        }
-
         logger.info('Indexer REORG marker detected for ' + this.chain + '/' + this.network +
             ' at block ' + forkBlock);
         if(this.transparencyLog)
             await this.transparencyLog.pruneFrom(forkBlock);
         this.broadcastReorg(forkBlock);
+        if(forkBlock > this.lastPolledBlock){
+            // Keep the cursor in place so this poll streams every replacement block.
+            await this.acknowledgeReorgMarkerCursor(newestEventId);
+            return false;
+        }
         this.lastPolledBlock = forkBlock - 1;
         this.lastPolledBlockHash = this.recentBroadcastHashes.has(this.lastPolledBlock)
             ? this.recentBroadcastHashes.get(this.lastPolledBlock)
@@ -526,6 +526,9 @@ class ServerPoller {
             // The snapshot tip bounds the batch when a block or reorg races the first read.
             let snapTip = await this.db.getLastBlock(snapConn);
             if(snapTip != null) result.streamTo = snapTip;
+            if(this.lastPolledBlock < result.streamTo &&
+                !await this.snapshotCursorMatches(snapConn))
+                return result;
             // The hundred-block cap yields control to the service loop without changing
             // snapshot consistency inside this batch. start() skips its sleep when the
             // cap is reached, allowing a backlog to continue on a newly pinned view.
@@ -566,6 +569,15 @@ class ServerPoller {
             await this.db.commitReadSnapshot(snapConn);
         }
         return result;
+    }
+
+    async snapshotCursorMatches(snapConn){
+        if(this.lastPolledBlockHash === null) return true;
+        const snapCursorHash = await this.sourceBlockHash(this.lastPolledBlock, snapConn);
+        if(snapCursorHash === this.lastPolledBlockHash) return true;
+        logger.warn('Forward batch deferred for ' + this.chain + '/' + this.network + '/' +
+            this.dbType + ': block ' + this.lastPolledBlock + ' identity changed inside snapshot');
+        return false;
     }
 
     // Read each id-bounded lookup's MAX(id) inside the batch snapshot pinned at `tip`.
@@ -1387,7 +1399,8 @@ class ServerPoller {
                 // conn matters most HERE: these tables are exactly the ones mutated in
                 // place, so tip-reads (the pre-snapshot behavior) could stream a row's
                 // post-B state under block B's payload (deepdive H-P2).
-                let updated = await collectUpdatedRows(this.db, block_index, block_index, this.activationDelay, conn);
+                let updated = await collectUpdatedRows(
+                    this.db, block_index, block_index, this.activationDelay, conn, this.network);
                 if(updated && Object.keys(updated).length > 0)
                     payload.updated_rows = updated;
             } catch(e){

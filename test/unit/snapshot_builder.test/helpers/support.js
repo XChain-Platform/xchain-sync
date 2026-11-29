@@ -25,6 +25,7 @@ function createMockDb(dbName){
     // doQuery call count these suites assert keeps counting them.
     const db = withDbMixins({
         dbName: dbName || 'test_db',
+        network: 'regtest',
         doQuery: sinon.stub().resolves([]),
         // Always-throw twin of doQuery. The authoritative dump reads use it so a
         // query error can never ship as an empty-but-successful body.

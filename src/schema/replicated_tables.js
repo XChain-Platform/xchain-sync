@@ -199,12 +199,25 @@ function getReplicatedTables(dbType){
     return [...new Set(all)];
 }
 
-// Infra-only forwarding uses registry-marked roots plus every streamed lookup
-// and actions, which closes the foreign-key surface of those root rows.
+// Keep the sparse journals that repair infra roots on forward apply or rollback.
+// This sync-only list avoids adding replication policy to the byte-twinned indexer
+// lifecycle registry, while making the repair dependency explicit at the filter.
+const INFRA_REPAIR_TABLES = Object.freeze([
+    'unstakes',
+    'capability_slash_debits',
+    'anchor_reward_reconcile_log',
+    'rollcall_absences'
+]);
+
+// Include registry-marked roots, every streamed lookup, actions, the repair journals
+// above, and the durable tip markers in infra-only forwarding. The repair journals close
+// the apply/rollback join surface. blocks and sync_meta keep restart resume and the
+// duplicate guard on the same live height as the rows already applied.
 function getInfraTables(dbType){
     if(dbType === 'decoder') return new Set();
     const roots = lifecycle.tablesWhere((row) => row.infra === true);
-    return new Set([...roots, ...getTopology('indexer').index, 'actions']);
+    return new Set([...roots, ...getTopology('indexer').index, 'actions',
+        ...INFRA_REPAIR_TABLES, 'blocks', 'sync_meta']);
 }
 
 // Replicated tables whose content cannot converge between source and replica, so

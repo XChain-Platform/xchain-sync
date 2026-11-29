@@ -1039,10 +1039,9 @@ describe('Rollback coverage guard @regression', function(){
         assert.strictEqual(isArchiveRollbackAuthorScopeActive(1000000000, 'regtest'), false);
     });
 
-    // The archive-head version set is defined ONCE (state_hash.js, twinned across
-    // repos) and consumed by every parent-selecting predicate. Pin its value and the SQL
-    // fragment shape, and pin the forward updatedRows class to the same constant so an
-    // archive parent's invalid_archive stamp keeps replicating to followers.
+    // The archive-head state-hash version set stays v1-only. The forward updatedRows
+    // carry instead follows the source's parent-pick predicate so v3 fold archive rows
+    // whose status changes still replicate without changing a hash preimage.
     // The set is a SINGLETON: the wire versions restart at 0, the archive head is v1
     // alone, and any other version byte is unparseable at or above ANCHOR_ACTIVATION.
     // The splice sites do not move when only the array's members change.
@@ -1056,8 +1055,8 @@ describe('Rollback coverage guard @regression', function(){
         // The anchor SELECT lives in the tables mixin and the collector calls it by name.
         const ur = norm(['../../src/server/updated_rows.js', '../../src/db/tables.js']
             .map((f) => fs.readFileSync(pathMod.resolve(__dirname, f), 'utf8')).join('\n'));
-        assertLocal.ok(/WHERE p\.version ARCHIVE_HEAD_VERSIONS_SQL AND ARCHIVE_CHUNK_HEIGHT_COL BETWEEN \? AND \?/.test(ur),
-            'updated_rows.js anchor class must select archive-head parents via ARCHIVE_HEAD_VERSIONS_SQL, ' +
+        assertLocal.ok(/archiveHeadPickPredicate\( p \).*archiveHeadPredicate\( p \).*ARCHIVE_CHUNK_HEIGHT_COL BETWEEN \? AND \?/.test(ur),
+            'updated_rows.js anchor class must use the source parent-pick and fold predicates, ' +
             'scoped by the shared ARCHIVE_CHUNK_HEIGHT_COL');
         // The completing chunk's height key is the shared constant, never a literal
         // `c.block_index`: that column is NULL on every v2 continuation row, so the
@@ -1511,7 +1510,7 @@ describe('Rollback coverage guard @regression', function(){
                 return [];
             }
         });
-        let out = await collectUpdatedRows(db, 300, 300, null);
+        let out = await collectUpdatedRows(db, 300, 300, null, null, 'testnet');
         assert.ok(Array.isArray(out.anchor_actions) && out.anchor_actions.length === 1,
             'collectUpdatedRows must return the anchor_actions parent row for the CRC-failure window');
         assert.strictEqual(out.anchor_actions[0].action_index, 301,

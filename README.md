@@ -109,8 +109,12 @@ HUB_PORT=10000
 Per-chain subscribe mode (client, indexer replicas only): `SYNC_MODE_<CHAIN>=infra-only`
 (e.g. `SYNC_MODE_DOGECOIN=infra-only`) subscribes with `?sync_mode=infra-only`, and the
 source then filters that chain's live blocks down to the infrastructure tables (stakes,
-delegations, validator_rewards, prices, reward_claims plus the index tables). Such a
-replica is deliberately incomplete, so it cannot run the apply-time verification gates
+delegations, validator_rewards, prices, reward_claims, the index tables, actions,
+their sparse repair journals, and the blocks/sync_meta durable tip markers). The tip
+markers let a restarted mirror resume after its last live block instead of replaying rows
+it already applied. A source upgrade is required; re-bootstrap a mirror once if its stored
+tip already trails rows received from the live stream. Such a replica is deliberately
+incomplete, so it cannot run the apply-time verification gates
 (`VERIFY_RECOMPUTE`, `VERIFY_STATE_HASH`, `VERIFY_STATE_COMMITMENT`, all default on):
 the client refuses to start in that combination and names the gates to set to `false`
 explicitly. Turning them off is DECLARED UNSAFE for any consensus-relevant replica; use

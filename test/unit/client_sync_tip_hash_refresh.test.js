@@ -107,6 +107,44 @@ describe('ClientSync: snapshot catch-up repairs the tip hash pair @regression', 
             'an honest re-delivery of the tip must not log a fork-at-head continuity error');
         assert.strictEqual(catchUp.called, false, 'and must not fire a redundant catch-up');
     });
+
+    it('clears stale hashes when the committed-tip read fails or returns no row', async function(){
+        const { sync, db } = makeSync();
+        sync.lastAppliedBlock = 101;
+        db.getBlockHashRow.rejects(new Error('temporary read fault'));
+        await sync.refreshTipHashes();
+        assert.strictEqual(sync.lastHashes, null, 'a failed read must not retain block 100 hashes');
+        assert.deepStrictEqual(db.getBlockHashRow.firstCall.args,
+            [101, null, { rethrow: true }], 'the read must expose database faults');
+
+        sync.lastHashes = HASHES[100];
+        db.getBlockHashRow.resolves(null);
+        await sync.refreshTipHashes();
+        assert.strictEqual(sync.lastHashes, null, 'an absent tip row must clear stale hashes');
+    });
+});
+
+describe('ClientSync: snapshot catch-up repairs the tip hash pair @regression', function(){
+    let errorStub;
+
+    beforeEach(function(){
+        sinon.stub(console, 'log');
+        sinon.stub(console, 'warn');
+        errorStub = sinon.stub(console, 'error');
+    });
+    afterEach(function(){ sinon.restore(); });
+
+    it('does not vote for a reorg after a failed tip-hash refresh', async function(){
+        const { sync, db } = makeSync();
+        sync.lastAppliedBlock = 101;
+        db.getBlockHashRow.rejects(new Error('temporary read fault'));
+        const sourceReorg = sinon.stub(sync, 'handleSourceReorg').resolves();
+        await sync.refreshTipHashes();
+
+        assert.strictEqual(sync.handleIndexerHeadDuplicate(eventFor(101), 0), null);
+        assert.strictEqual(sourceReorg.called, false,
+            'an unresolved tip hash must not turn an honest re-delivery into a reorg vote');
+    });
 });
 
 describe('ClientSync: snapshot catch-up repairs the tip hash pair @regression', function(){

@@ -66,6 +66,16 @@ const HASH_ROW = {
     ledger_hash: 'lh', actions_hash: 'ah', contract_hash: 'ch'
 };
 
+function hashRow(blockIndex, ledgerHash){
+    return {
+        block_index: blockIndex,
+        block_time: 1700000000 + blockIndex,
+        ledger_hash: ledgerHash,
+        actions_hash: 'a',
+        contract_hash: 'c'
+    };
+}
+
 // Every payload read observes the pinned view. (The FIRST getBlockHashRow call
 // is the payload build; updateStatus later re-reads it unpinned.)
 function assertPayloadReadsPinned(db, snap){
@@ -152,6 +162,85 @@ function describeSnapshotLifecycle(ctx){
     });
 }
 
+function describeSnapshotCursorMismatch(ctx){
+    it('defers a successor when the cursor identity changed inside the snapshot', async function(){
+        const { poller, db, broadcaster, log } = ctx;
+        const snap = { mockSnapshotConn: true };
+        let liveCursor = hashRow(99, 'old99');
+        poller.lastPolledBlock = 99;
+        poller.lastPolledBlockHash = 'old99|a|c';
+        poller.recentBroadcastHashes.set(98, 'old98|a|c');
+        poller.recentBroadcastHashes.set(99, 'old99|a|c');
+        db.beginReadSnapshot.resolves(snap);
+        db.getLastBlock.resolves(100);
+        db.getBlockHashRow.callsFake(async (blockIndex, conn) => {
+            if(blockIndex === 98) return hashRow(98, 'old98');
+            if(blockIndex === 99) return conn === snap ? hashRow(99, 'new99') : liveCursor;
+            if(blockIndex === 100) return hashRow(100, 'new100');
+            return null;
+        });
+
+        const processed = await poller.poll();
+
+        assert.strictEqual(processed, 0);
+        assert.strictEqual(broadcaster.broadcast.called, false);
+        assert.strictEqual(log.recordBlock.called, false);
+        assert.strictEqual(poller.lastPolledBlock, 99);
+        assert.strictEqual(poller.lastPolledBlockHash, 'old99|a|c');
+        assert.strictEqual(db.commitReadSnapshot.calledOnceWith(snap), true);
+
+        liveCursor = hashRow(99, 'new99');
+        await poller.poll();
+
+        assert.strictEqual(broadcaster.broadcast.callCount, 1);
+        assert.strictEqual(broadcaster.broadcast.firstCall.args[2].type, 'reorg');
+        assert.strictEqual(broadcaster.broadcast.firstCall.args[2].block_index, 99);
+    });
+
+    it('defers a successor when the snapshot cursor row is missing', async function(){
+        const { poller, db, broadcaster, log } = ctx;
+        const snap = { mockSnapshotConn: true };
+        poller.lastPolledBlock = 99;
+        poller.lastPolledBlockHash = 'old99|a|c';
+        db.beginReadSnapshot.resolves(snap);
+        db.getLastBlock.resolves(100);
+        db.getBlockHashRow.callsFake(async (blockIndex, conn) => {
+            if(blockIndex === 99) return conn === snap ? null : hashRow(99, 'old99');
+            return hashRow(blockIndex, 'new' + blockIndex);
+        });
+
+        const processed = await poller.poll();
+
+        assert.strictEqual(processed, 0);
+        assert.strictEqual(broadcaster.broadcast.called, false);
+        assert.strictEqual(log.recordBlock.called, false);
+        assert.strictEqual(poller.lastPolledBlock, 99);
+        assert.strictEqual(db.commitReadSnapshot.calledOnceWith(snap), true);
+    });
+
+}
+
+function describeSnapshotCursorMatch(ctx){
+    it('streams a successor when the snapshot cursor identity still matches', async function(){
+        const { poller, db, broadcaster, log } = ctx;
+        const snap = { mockSnapshotConn: true };
+        poller.lastPolledBlock = 99;
+        poller.lastPolledBlockHash = 'old99|a|c';
+        db.beginReadSnapshot.resolves(snap);
+        db.getLastBlock.resolves(100);
+        db.getBlockHashRow.callsFake(async blockIndex =>
+            blockIndex === 99 ? hashRow(99, 'old99') : hashRow(100, 'new100'));
+
+        const processed = await poller.poll();
+
+        assert.strictEqual(processed, 1);
+        assert.strictEqual(log.recordBlock.calledOnce, true);
+        assert.strictEqual(broadcaster.broadcast.calledOnce, true);
+        assert.strictEqual(broadcaster.broadcast.firstCall.args[2].block_index, 100);
+        assert.strictEqual(poller.lastPolledBlock, 100);
+    });
+}
+
 describe('ServerPoller', function(){
 
     const ctx = {};
@@ -178,5 +267,10 @@ describe('ServerPoller', function(){
 
     describe('poll snapshot pinning (H-P2)', function(){
         describeSnapshotLifecycle(ctx);
+    });
+
+    describe('poll snapshot cursor identity', function(){
+        describeSnapshotCursorMismatch(ctx);
+        describeSnapshotCursorMatch(ctx);
     });
 });

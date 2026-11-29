@@ -227,6 +227,28 @@ describe('ServerPoller indexer REORG marker cursor @regression', function(){
     });
 });
 
+describe('ServerPoller indexer REORG marker above cursor @regression', function(){
+    afterEach(function(){ sinon.restore(); });
+
+    it('broadcasts an above-cursor marker without advancing the poll cursor', async function(){
+        const context = createPoller([
+            { id: 8, data: JSON.stringify({ block_index: 102 }) }
+        ]);
+        context.poller.lastEventId = 7;
+
+        assert.strictEqual(await context.poller.handleReorgMarkers(), false);
+
+        assert.ok(context.transparencyLog.pruneFrom.calledOnceWithExactly(102));
+        assert.ok(context.broadcaster.broadcast.calledOnceWith('bitcoin', 'mainnet', sinon.match({
+            type: 'reorg', block_index: 102
+        })));
+        assert.strictEqual(context.poller.lastPolledBlock, 100);
+        assert.strictEqual(context.poller.lastPolledBlockHash, 'ledger|actions|contract');
+        assert.strictEqual(context.poller.lastEventId, 8);
+        assert.strictEqual(context.getStoredCursor(), '8');
+    });
+});
+
 describe('ServerPoller indexer REORG marker durable cursor @regression', function(){
     afterEach(function(){ sinon.restore(); });
 

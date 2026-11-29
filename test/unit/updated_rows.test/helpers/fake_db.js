@@ -21,6 +21,7 @@ function fakeDb(routes){
     return withDbMixins({
         calls,
         dbType: 'indexer',
+        network: 'testnet',
         doQuery: sinon.stub().callsFake(async (sql, args) => {
             calls.push({ sql, args });
             for(let r of routes || []){
