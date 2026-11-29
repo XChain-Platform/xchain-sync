@@ -46,7 +46,7 @@ async function withServer(mode, db, drive){
 const get = (base, path) => fetch(base + path,
     { headers: { authorization: 'Bearer ' + KEY } });
 
-describe('sync_meta source API route', function(){
+describe('sync_meta source API route paging', function(){
     it('pages an inclusive block range with a next cursor', async function(){
         let calls = [];
         let allRows = [10, 11, 12, 13, 14].map(block_index => ({ block_index }));
@@ -95,7 +95,9 @@ describe('sync_meta source API route', function(){
         });
         assert.deepStrictEqual(calledWith, [0, 2000, 1001]);
     });
+});
 
+describe('sync_meta source API route guards and storage', function(){
     it('applies server, indexer, range and chain guards before the read', async function(){
         let calls = 0;
         let db = { findSyncMetaRange: async () => { calls++; return []; } };
