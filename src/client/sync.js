@@ -5049,6 +5049,12 @@ class ClientSync {
         return { stale, secondsBehind, sourceHeight };
     }
 
+    getReplicaApplyState(){
+        if(!this.applier || typeof this.applier.getReplicaApplyState !== 'function')
+            return { active: false, stalled: false, seconds: null };
+        return this.applier.getReplicaApplyState();
+    }
+
     safeParse(s){ try { return JSON.parse(s); } catch(e){ return s; } }
 
     // Durable-marker key for this client's truncation join floor. Namespaced by

@@ -256,6 +256,10 @@ function buildHealthEntry(syncService, mode, db, coin, network, dbType){
     };
     if(mode !== 'server' && typeof syncService.getClientSyncState === 'function'){
         let clientState = syncService.getClientSyncState(coin, network, dbType);
+        const clientSync = (typeof syncService.getClientSync === 'function')
+            ? syncService.getClientSync(coin, network, dbType) : null;
+        const replicaApply = (clientSync && typeof clientSync.getReplicaApplyState === 'function')
+            ? clientSync.getReplicaApplyState() : null;
         let halted = !!(clientState && clientState.halted);
         let upstream = clientState && clientState.upstreamReplica;
         entry.halted      = halted;
@@ -267,6 +271,10 @@ function buildHealthEntry(syncService, mode, db, coin, network, dbType){
             ? upstream.stale : null;
         entry.upstream_replica_seconds_behind = (upstream && Number.isFinite(upstream.secondsBehind))
             ? upstream.secondsBehind : null;
+        entry.replica_apply_stalled = (replicaApply && typeof replicaApply.stalled === 'boolean')
+            ? replicaApply.stalled : null;
+        entry.replica_apply_seconds = (replicaApply && Number.isFinite(replicaApply.seconds))
+            ? replicaApply.seconds : null;
     }
     return entry;
 }
@@ -275,7 +283,7 @@ function buildHealthEntry(syncService, mode, db, coin, network, dbType){
 // contract is one readable predicate rather than a condition spread over a loop.
 function healthEntryDegraded(entry){
     return entry.circuit === 'open' || entry.poll_error_count > 0 || entry.halted === true ||
-        entry.upstream_replica_stale === true;
+        entry.upstream_replica_stale === true || entry.replica_apply_stalled === true;
 }
 
 function clientMissingTables(syncService, chain, network, dbType){
