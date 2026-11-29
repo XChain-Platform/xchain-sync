@@ -120,3 +120,34 @@ module.exports = {
     },
 
 };
+
+if(require.main === module){
+    const assert = require('node:assert');
+    const test = require('node:test');
+
+    test('findLookupPageAfter propagates a source error mid-walk', async function(){
+        const sourceError = new Error('transient source failure');
+        let reads = 0;
+        const db = {
+            async doQuery(){
+                reads++;
+                return reads === 1 ? [{ id: 1 }] : [];
+            },
+            async doQueryStrict(){
+                reads++;
+                if(reads === 1) return [{ id: 1 }];
+                throw sourceError;
+            }
+        };
+
+        const firstPage = await module.exports.findLookupPageAfter.call(
+            db, 'index_addresses', 'id', 0, 1
+        );
+        assert.deepStrictEqual(firstPage, [{ id: 1 }]);
+        await assert.rejects(
+            module.exports.findLookupPageAfter.call(db, 'index_addresses', 'id', 1, 1),
+            (error) => error === sourceError
+        );
+        assert.strictEqual(reads, 2);
+    });
+}
