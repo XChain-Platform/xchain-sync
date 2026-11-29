@@ -1859,7 +1859,7 @@ class ClientSync {
         // dispensers before its gated count check, so omit that table here.
         for(let i of candidates){
             const result = await this.verifyDecoderCompleteness(this.sources[i], this.lastAppliedBlock,
-                new Set(['dispensers']));
+                new Set(['dispensers']), { requireSnapshotHeight: true });
             if(result !== null) return true;
         }
         getLogger().warn('Decoder bootstrap cross-check could not read any alternate source for ' +
@@ -2140,7 +2140,7 @@ class ClientSync {
         // table is still empty: leave it out of the count check rather than blame the snapshot.
         let reconciled = await this.reconcileDispensers(source) === true;
         await this.verifyDecoderCompleteness(source, this.lastAppliedBlock,
-            reconciled ? undefined : new Set(['dispensers']));
+            reconciled ? undefined : new Set(['dispensers']), { requireSnapshotHeight: true });
     }
 
     logBootstrapFromHeightComplete(){
@@ -3124,7 +3124,8 @@ class ClientSync {
             let url = source + '/status/' + this.dbType + '/' + this.chain + '/' + this.network;
             let response = await axios.get(url, { headers: this.upstreamHeaders(), timeout: 10000 });
             let remoteStatus = response.data;
-            if(opts && opts.requireEqualHeight && remoteStatus && remoteStatus.block_height != null &&
+            let requireEqualHeight = opts && (opts.requireEqualHeight || opts.requireSnapshotHeight);
+            if(requireEqualHeight && remoteStatus && remoteStatus.block_height != null &&
                Number(remoteStatus.block_height) !== Number(blockHeight)){
                 getLogger().info('Decoder completeness sweep skipped: source at ' + remoteStatus.block_height +
                     ', replica at ' + blockHeight);
@@ -3132,7 +3133,7 @@ class ClientSync {
             }
             // The sweep also needs counts read at that height: counts taken past it would
             // read as a hole to repair, and a null return leaves the tracked gaps unaged.
-            if(opts && opts.requireEqualHeight && !this.remoteCountsAtHeight(remoteStatus, blockHeight)){
+            if(requireEqualHeight && !this.remoteCountsAtHeight(remoteStatus, blockHeight)){
                 getLogger().info('Decoder completeness sweep skipped: source counts read at ' +
                     this.remoteTableCountsHeight(remoteStatus) + ', replica at ' + blockHeight);
                 return null;
