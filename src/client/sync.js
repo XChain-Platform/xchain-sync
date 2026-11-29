@@ -475,6 +475,7 @@ class ClientSync {
         this._catchUpInFlight     = null;
         this._catchUpPending      = false;
         this._catchUpTipMoved     = false;
+        this._liveFollowCatchUpTimer = null;
 
         // Wall-clock of the last WebSocket event received from ANY source. Drives the
         // source_height_stale signal on /status: lastKnownServerBlock only advances on
@@ -1093,6 +1094,22 @@ class ClientSync {
     beginLiveFollow(){
         // The dispensers wall clock begins when live-follow begins.
         if(this.dbType === 'decoder') this._dispenserClockArmedAt = Date.now();
+        if(this._liveFollowCatchUpTimer){
+            clearInterval(this._liveFollowCatchUpTimer);
+            this._liveFollowCatchUpTimer = null;
+        }
+        if(this.dbType !== 'indexer'){
+            this.connectWebSockets();
+            return;
+        }
+        let catchUpInterval = Number(this.config['WS_STATUS_INTERVAL']);
+        if(!Number.isFinite(catchUpInterval) || catchUpInterval <= 0) catchUpInterval = 60000;
+        this._liveFollowCatchUpTimer = setInterval(() => {
+            if(!this.running || this._stopping || this._catchUpInFlight) return;
+            Promise.resolve(this.incrementalCatchUp(this.lastAppliedBlock + 1, true))
+                .catch(e => this.handleWsChainError(e));
+        }, catchUpInterval);
+        if(typeof this._liveFollowCatchUpTimer.unref === 'function') this._liveFollowCatchUpTimer.unref();
         this.connectWebSockets();
     }
 
@@ -1163,6 +1180,10 @@ class ClientSync {
         this.running = false;
         this._stopping = true;
         if(this._resolveStopSignal) this._resolveStopSignal();
+        if(this._liveFollowCatchUpTimer){
+            clearInterval(this._liveFollowCatchUpTimer);
+            this._liveFollowCatchUpTimer = null;
+        }
         this.cancelHaltPersistRetry();
         stopDivergenceApply(this);
         for(const timer of this._reconnectTimers.values()) clearTimeout(timer);
@@ -2404,7 +2425,7 @@ class ClientSync {
     // A concurrent live apply can still advance that tip during the download, or
     // another path can halt or strict-gate the client, so the snapshot apply
     // re-checks both conditions under the shared apply lock.
-    async incrementalCatchUp(sinceBlock){
+    async incrementalCatchUp(sinceBlock, refreshCurrentTip){
         if(this._stopping) return;
         if(this.incrementalCatchUpBlocked(sinceBlock)) return;
         // Serialize catch-ups so two never apply overlapping ranges. A request that
@@ -2424,7 +2445,7 @@ class ClientSync {
                 this._catchUpTipMoved = false;
                 if(this._stopping || this.incrementalCatchUpBlocked(sinceBlock)) break;
                 let before = this.lastAppliedBlock;
-                await this.runIncrementalCatchUp();
+                await this.runIncrementalCatchUp(refreshCurrentTip);
                 // Always make the first pass; re-run only if another trigger arrived
                 // during this pass AND the pass actually advanced the tip AND we're
                 // still live. The progress gate is essential: without it, a catch-up
@@ -2443,7 +2464,7 @@ class ClientSync {
         return this._catchUpInFlight;
     }
 
-    async downloadIncrementalCatchUp(source, sinceBlock){
+    async downloadIncrementalCatchUp(source, sinceBlock, omitLookupPaging){
         getLogger().info('Incremental catch-up from block ' + sinceBlock + '...');
         // Sync append-only lookups separately for bounded replicas so the block
         // snapshot stays below the content limit. The local maximum id acts as
@@ -2453,7 +2474,7 @@ class ClientSync {
         // Their normal incremental window stays bounded without a separate paging
         // pass, preserving the single-request path for those chains.
         let skipLookups = this._truncatedDepth >= 1;
-        if(skipLookups){
+        if(skipLookups && !omitLookupPaging){
             await this.syncLookupTablesPaged(source);
         }
 
@@ -2816,7 +2837,27 @@ class ClientSync {
         this._catchUpTipMoved = true;
     }
 
-    async runIncrementalCatchUp(){
+    async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip){
+        let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
+            source, sinceBlock, refreshCurrentTip);
+        if(refreshCurrentTip && snapshotData.block_height === dbTip){
+            const epochSnapshot = {
+                schema_version: snapshotData.schema_version,
+                block_height: dbTip,
+                since_block: dbTip,
+                tables: { merkle_epochs: (snapshotData.tables && snapshotData.tables.merkle_epochs) || [] }
+            };
+            await this.applyIncrementalCatchUpUnderLock(epochSnapshot, dbTip, dbTip);
+            return null;
+        }
+        if(refreshCurrentTip){
+            sinceBlock = dbTip + 1;
+            ({ snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(source, sinceBlock));
+        }
+        return { snapshotData, skipLookups, sinceBlock };
+    }
+
+    async runIncrementalCatchUp(refreshCurrentTip){
         // Use one active preferred source for the entire pass so download, recovery,
         // and optional verification share one upstream identity. An empty source list
         // leaves the replica untouched and lets later triggers retry.
@@ -2841,13 +2882,17 @@ class ClientSync {
             // event callers do not catch a rejection escaping the in-flight runner.
             const cursorGuard = { rowGeneration: this.rowGeneration(), reorgGeneration: this._reorgGeneration };
             dbTip = await this.db.getLastBlock(null, { rethrow: true });
-            sinceBlock = (dbTip === null ? 0 : dbTip) + 1;
+            sinceBlock = refreshCurrentTip && dbTip !== null ? dbTip : (dbTip === null ? 0 : dbTip) + 1;
 
             if(!(await this.prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard))) return;
 
-            // Preserve the server's inclusive since-bound by starting one block after
-            // the committed tip. A null tip maps to block one through the zero seed.
-            let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(source, sinceBlock);
+            // A periodic live refresh includes the committed tip so its full-dump epoch
+            // rows can converge; ordinary catch-up keeps the inclusive boundary above it.
+            const downloaded = await this.downloadIncrementalCatchUpPass(
+                source, sinceBlock, dbTip, refreshCurrentTip);
+            if(!downloaded) return;
+            const { snapshotData, skipLookups } = downloaded;
+            sinceBlock = downloaded.sinceBlock;
 
             // Stop immediately when activation or fork handling consumes the pass.
             // Both checks occur before any later verification or decoder reconciliation.
