@@ -526,6 +526,9 @@ class ServerPoller {
             // The snapshot tip bounds the batch when a block or reorg races the first read.
             let snapTip = await this.db.getLastBlock(snapConn);
             if(snapTip != null) result.streamTo = snapTip;
+            if(this.lastPolledBlock < result.streamTo &&
+                !await this.snapshotCursorMatches(snapConn))
+                return result;
             // The hundred-block cap yields control to the service loop without changing
             // snapshot consistency inside this batch. start() skips its sleep when the
             // cap is reached, allowing a backlog to continue on a newly pinned view.
@@ -566,6 +569,15 @@ class ServerPoller {
             await this.db.commitReadSnapshot(snapConn);
         }
         return result;
+    }
+
+    async snapshotCursorMatches(snapConn){
+        if(this.lastPolledBlockHash === null) return true;
+        const snapCursorHash = await this.sourceBlockHash(this.lastPolledBlock, snapConn);
+        if(snapCursorHash === this.lastPolledBlockHash) return true;
+        logger.warn('Forward batch deferred for ' + this.chain + '/' + this.network + '/' +
+            this.dbType + ': block ' + this.lastPolledBlock + ' identity changed inside snapshot');
+        return false;
     }
 
     // Read each id-bounded lookup's MAX(id) inside the batch snapshot pinned at `tip`.
