@@ -20,6 +20,16 @@
 
 const { once } = require('events');
 
+const STREAM_IDLE_TIMEOUT_MS = 30000;
+const MAX_STREAMS_PER_IP = 2;
+const activeStreamsByIp = new Map();
+
+function clientIp(res){
+    if(res && res.req && res.req.ip) return res.req.ip;
+    if(res && res.req && res.req.socket) return res.req.socket.remoteAddress;
+    return undefined;
+}
+
 // Guards a gzip snapshot stream against a slow or vanished reader. The snapshot
 // routes are unauthenticated behind only a per-IP/hr limiter, so a half-open
 // reader that never drains would otherwise (a) buffer the entire snapshot in the
@@ -31,32 +41,61 @@ const { once } = require('events');
 // caller tears the read snapshot down rather than blocking on a drain that will
 // never come.
 class SnapshotStreamWriter {
-    constructor(gzip, res){
+    constructor(gzip, res, options){
         this.gzip = gzip;
         this.aborted = false;
-        this._ac = new AbortController();
-        this._res = res;
+        this.abortReason = null;
+        this.abortController = new AbortController();
+        this.response = res;
+        this.idleTimeoutMs = options && options.idleTimeoutMs !== undefined
+            ? options.idleTimeoutMs : STREAM_IDLE_TIMEOUT_MS;
+        this.ip = clientIp(res);
+        this.clientSlotHeld = false;
+        this.detached = false;
         // A disconnect fires 'close' on the response before the stream drains.
         // Flag it, wake any pending drain wait (via the abort signal), and destroy
         // the gzip stream so its buffered chunks are freed.
-        this._onClose = () => this.abort();
+        this.onClose = () => this.abort('client disconnect');
         // A gzip error (e.g. a write after the piped socket died) must also release
         // a pending drain wait rather than hang it, and must not throw unhandled.
-        this._onError = () => this.abort();
-        res.once('close', this._onClose);
-        gzip.once('error', this._onError);
+        this.onError = () => this.abort('stream failure', true);
+        res.once('close', this.onClose);
+        gzip.once('error', this.onError);
+        if(!this.claimClientSlot()) this.abort('per-IP stream limit exceeded', true);
     }
 
-    abort(){
+    claimClientSlot(){
+        if(!this.ip) return true;
+        const active = activeStreamsByIp.get(this.ip) || 0;
+        if(active >= MAX_STREAMS_PER_IP) return false;
+        activeStreamsByIp.set(this.ip, active + 1);
+        this.clientSlotHeld = true;
+        return true;
+    }
+
+    releaseClientSlot(){
+        if(!this.clientSlotHeld) return;
+        this.clientSlotHeld = false;
+        const active = activeStreamsByIp.get(this.ip) || 0;
+        if(active <= 1) activeStreamsByIp.delete(this.ip);
+        else activeStreamsByIp.set(this.ip, active - 1);
+    }
+
+    abort(reason, destroyResponse){
         if(this.aborted) return;
         this.aborted = true;
-        this._ac.abort();
+        this.abortReason = reason || 'client disconnect';
+        this.releaseClientSlot();
+        this.abortController.abort();
         if(!this.gzip.destroyed) this.gzip.destroy();
+        if(destroyResponse && typeof this.response.destroy === 'function' && !this.response.destroyed)
+            this.response.destroy();
     }
 
     abortError(){
-        let e = new Error('snapshot stream aborted by client disconnect');
+        const e = new Error('snapshot stream aborted: ' + (this.abortReason || 'client disconnect'));
         e.aborted = true;
+        e.reason = this.abortReason;
         return e;
     }
 
@@ -68,31 +107,39 @@ class SnapshotStreamWriter {
         // write() returns false when the internal buffer crosses the high-water
         // mark: pause and wait for 'drain' so we never outrun a slow reader.
         if(this.gzip.write(chunk)) return;
+        const idleTimer = setTimeout(() => this.abort('idle timeout', true), this.idleTimeoutMs);
+        if(typeof idleTimer.unref === 'function') idleTimer.unref();
         try {
-            await once(this.gzip, 'drain', { signal: this._ac.signal });
+            await once(this.gzip, 'drain', { signal: this.abortController.signal });
         } catch(e){
             // AbortError (client closed) or a gzip error surfaced by once(): either
             // way the stream is gone, so report it as an abort.
             throw this.abortError();
+        } finally {
+            clearTimeout(idleTimer);
         }
     }
 
     // Normal completion: detach the disconnect handlers and flush-close the stream.
     finish(){
         this.detach();
+        this.releaseClientSlot();
         if(!this.gzip.destroyed) this.gzip.end();
     }
 
     // Error/abort teardown: detach handlers and drop any buffered output.
     dispose(){
         this.detach();
+        this.releaseClientSlot();
         if(!this.gzip.destroyed) this.gzip.destroy();
     }
 
     detach(){
-        this._res.removeListener('close', this._onClose);
-        this.gzip.removeListener('error', this._onError);
+        if(this.detached) return;
+        this.detached = true;
+        this.response.removeListener('close', this.onClose);
+        this.gzip.removeListener('error', this.onError);
     }
 }
 
-module.exports = { SnapshotStreamWriter };
+module.exports = { SnapshotStreamWriter, STREAM_IDLE_TIMEOUT_MS, MAX_STREAMS_PER_IP };

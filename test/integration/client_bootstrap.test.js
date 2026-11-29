@@ -10,6 +10,7 @@
 
 const assert   = require('assert');
 const sinon    = require('sinon');
+const axios    = require('axios');
 const http     = require('http');
 const express  = require('express');
 const cors     = require('cors');
@@ -24,11 +25,68 @@ const ClientApplier   = require('../../src/client/applier');
 const ClientRollback  = require('../../src/client/rollback');
 const HashVerifier    = require('../../src/client/hash_verifier');
 
-const SERVER_PORT = 19300;
+const ATTACKER_PORT = 19300;
+const SERVER_PORTS = [19301, 19302];
+
+function createSnapshotApp(sourceDb, snapshotBuilder, tamperSnapshot, onTampered){
+    const app = express();
+    app.use(cors({ origin: parseCorsOrigin(process.env.CORS_ORIGIN), methods: ['GET'] }));
+    app.get('/status/:dbType/:chain/:network', async (req, res) => {
+        const lastBlock = await sourceDb.getLastBlock();
+        const hashRow = lastBlock !== null ? await sourceDb.getBlockHashRow(lastBlock) : null;
+        res.json({
+            chain: req.params.chain, network: req.params.network,
+            block_height: hashRow ? Number(hashRow.block_index) : null,
+            ledger_hash: hashRow ? hashRow.ledger_hash : null,
+            actions_hash: hashRow ? hashRow.actions_hash : null,
+            contract_hash: hashRow ? hashRow.contract_hash : null
+        });
+    });
+    app.get('/schema/:dbType/:chain/:network', async (req, res) => {
+        const tables = await sourceDb.doQuery(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' ORDER BY table_name",
+            [sourceDb.dbName]
+        );
+        const schema = {};
+        for (const row of tables) {
+            const tableName = row.table_name || row.TABLE_NAME;
+            const ddlRows = await sourceDb.doQuery("SHOW CREATE TABLE `" + tableName + "`");
+            if (ddlRows.length > 0) schema[tableName] = ddlRows[0]['Create Table'];
+        }
+        res.json({ chain: req.params.chain, network: req.params.network, tables: schema });
+    });
+    app.get('/snapshot/:dbType/:chain/:network', async (req, res) => {
+        if(tamperSnapshot){
+            const honest = await axios.get('http://127.0.0.1:' + SERVER_PORTS[0] + req.originalUrl);
+            const snapshot = honest.data;
+            if(snapshot.tables.credits && snapshot.tables.credits.length){
+                snapshot.tables.credits[0].amount = String(BigInt(snapshot.tables.credits[0].amount) + 1n);
+                onTampered();
+            }
+            return res.json(snapshot);
+        }
+        await snapshotBuilder.streamFullSnapshot(sourceDb, res);
+    });
+    app.get('/snapshot/:dbType/:chain/:network/since/:blockHeight', async (req, res) => {
+        await snapshotBuilder.streamIncrementalSnapshot(sourceDb, parseInt(req.params.blockHeight), res);
+    });
+    return app;
+}
+
+function createSnapshotServer(app){
+    const server = http.createServer(app);
+    const wss = new WebSocket.Server({ noServer: true });
+    server.on('upgrade', (request, socket, head) => {
+        const match = request.url.match(/^\/subscribe\/([^\/]+)\/([^\/]+)\/([^\/\?]+)/);
+        if (!match) { socket.destroy(); return; }
+        wss.handleUpgrade(request, socket, head, () => {});
+    });
+    return server;
+}
 
 describe('Integration: Client Bootstrap', function() {
 
-    let sourceDb, replicaDb, server, snapshotBuilder;
+    let sourceDb, replicaDb, servers, snapshotBuilder, tamperedSnapshotsServed;
 
     before(async function() {
         await setup.globalSetup();
@@ -37,54 +95,12 @@ describe('Integration: Client Bootstrap', function() {
 
         snapshotBuilder = new SnapshotBuilder(testDb.util);
 
-        let app = express();
-        app.use(cors({ origin: parseCorsOrigin(process.env.CORS_ORIGIN), methods: ['GET'] }));
-
-        app.get('/status/:dbType/:chain/:network', async (req, res) => {
-            let lastBlock = await sourceDb.getLastBlock();
-            let hashRow = lastBlock !== null ? await sourceDb.getBlockHashRow(lastBlock) : null;
-            res.json({
-                chain: req.params.chain, network: req.params.network,
-                block_height: hashRow ? Number(hashRow.block_index) : null,
-                ledger_hash: hashRow ? hashRow.ledger_hash : null,
-                actions_hash: hashRow ? hashRow.actions_hash : null,
-                contract_hash: hashRow ? hashRow.contract_hash : null
-            });
-        });
-
-        app.get('/schema/:dbType/:chain/:network', async (req, res) => {
-            let tables = await sourceDb.doQuery(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' ORDER BY table_name",
-                [sourceDb.dbName]
-            );
-            let schema = {};
-            for (let row of tables) {
-                let tableName = row.table_name || row.TABLE_NAME;
-                let ddlRows = await sourceDb.doQuery("SHOW CREATE TABLE `" + tableName + "`");
-                if (ddlRows.length > 0) schema[tableName] = ddlRows[0]['Create Table'];
-            }
-            res.json({ chain: req.params.chain, network: req.params.network, tables: schema });
-        });
-
-        app.get('/snapshot/:dbType/:chain/:network', async (req, res) => {
-            await snapshotBuilder.streamFullSnapshot(sourceDb, res);
-        });
-
-        app.get('/snapshot/:dbType/:chain/:network/since/:blockHeight', async (req, res) => {
-            let sinceBlock = parseInt(req.params.blockHeight);
-            await snapshotBuilder.streamIncrementalSnapshot(sourceDb, sinceBlock, res);
-        });
-
-        server = http.createServer(app);
-
-        let wss = new WebSocket.Server({ noServer: true });
-        server.on('upgrade', (request, socket, head) => {
-            let match = request.url.match(/^\/subscribe\/([^\/]+)\/([^\/]+)\/([^\/\?]+)/);
-            if (!match) { socket.destroy(); return; }
-            wss.handleUpgrade(request, socket, head, () => {});
-        });
-
-        await new Promise(resolve => server.listen(SERVER_PORT, resolve));
+        tamperedSnapshotsServed = 0;
+        const onTampered = () => { tamperedSnapshotsServed++; };
+        servers = [true, false, false].map(tamper => createSnapshotServer(
+            createSnapshotApp(sourceDb, snapshotBuilder, tamper, onTampered)));
+        await Promise.all(servers.map((server, i) => new Promise(resolve =>
+            server.listen(i === 0 ? ATTACKER_PORT : SERVER_PORTS[i - 1], resolve))));
 
         sinon.stub(console, 'log');
         sinon.stub(console, 'error');
@@ -92,7 +108,7 @@ describe('Integration: Client Bootstrap', function() {
 
     after(async function() {
         sinon.restore();
-        await new Promise(resolve => server.close(resolve));
+        await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
         await setup.globalTeardown();
     });
 
@@ -101,10 +117,11 @@ describe('Integration: Client Bootstrap', function() {
         await testDb.truncateAll(replicaDb);
     });
 
-    function createClientSync() {
+    function createClientSync(options) {
+        options = options || {};
         let config = {
-            SYNC_SOURCES: 'http://127.0.0.1:' + SERVER_PORT,
-            VERIFY_HASHES: false,
+            SYNC_SOURCES: options.sources || 'http://127.0.0.1:' + SERVER_PORTS[0],
+            VERIFY_HASHES: options.verifyHashes || false,
             CLIENT_RECONNECT_DELAY: 5000,
             HASH_CONFIRM_TIMEOUT: 5000
         };
@@ -113,6 +130,29 @@ describe('Integration: Client Bootstrap', function() {
         let verifier = new HashVerifier();
         return new ClientSync('bitcoin', 'mainnet', replicaDb, applier, rollback, verifier, config, testDb.util);
     }
+
+    describe('tampered full bootstrap', function() {
+        it('refuses one altered snapshot row and applies the two-source majority', async function() {
+            this.timeout(30000);
+            tamperedSnapshotsServed = 0;
+            await fixtures.seedBlocks(sourceDb, 1, 3);
+
+            let cs = createClientSync({
+                sources: [ATTACKER_PORT, ...SERVER_PORTS]
+                    .map(port => 'http://127.0.0.1:' + port).join(','),
+                verifyHashes: true
+            });
+            await cs.bootstrapFromSnapshot();
+
+            let sourceCredits = await sourceDb.doQuery(
+                'SELECT action_index, address_id, amount FROM credits ORDER BY action_index, address_id');
+            let replicaCredits = await replicaDb.doQuery(
+                'SELECT action_index, address_id, amount FROM credits ORDER BY action_index, address_id');
+            assert.ok(tamperedSnapshotsServed > 0, 'the altered source must participate in the vote');
+            assert.deepStrictEqual(replicaCredits, sourceCredits,
+                'the altered row must be refused in favor of the matching two-source snapshot');
+        });
+    });
 
     describe('full bootstrap from snapshot', function() {
         it('replicates all block data to replica', async function() {

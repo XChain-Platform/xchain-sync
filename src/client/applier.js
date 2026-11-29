@@ -40,6 +40,11 @@ const logger = getLogger();
 // to a full recompute anyway); fall back to the unscoped rebuild.
 const MAX_SCOPED_REBUILD_IDS = 1000;
 
+// A replica write held longer than this is no longer ordinary apply latency. The
+// health route samples the in-flight age, so it can degrade while a database call
+// is still pending instead of waiting for a timeout or circuit-breaker failure.
+const REPLICA_APPLY_STALL_MS = 5000;
+
 // Snapshot DELETE preserves this table's allocator, but rollback can mint local
 // ids that must stay at or below the source allocator carried by later rows.
 const POST_SNAPSHOT_AUTO_INCREMENT_TABLES = Object.freeze(['validator_rewards']);
@@ -85,6 +90,9 @@ function initializeCoreState(applier, db, util, chain, network) {
     applier.network = network || null;
     // Reset computed roots until applyBlock produces a commitment-enabled result.
     applier._lastComputedRoots = null;
+    applier._replicaApplyDepth = 0;
+    applier._replicaApplyStartedAt = null;
+    applier.replicaApplyStallMs = REPLICA_APPLY_STALL_MS;
 }
 
 function initializeIgnoreTables(applier) {
@@ -196,6 +204,26 @@ class ClientApplier {
         initializeLocalSurrogateIdOnlyTables(this);
     }
 
+    async trackReplicaApply(work){
+        if(this._replicaApplyDepth++ === 0) this._replicaApplyStartedAt = Date.now();
+        try {
+            return await work();
+        } finally {
+            this._replicaApplyDepth--;
+            if(this._replicaApplyDepth === 0) this._replicaApplyStartedAt = null;
+        }
+    }
+
+    getReplicaApplyState(){
+        const active = this._replicaApplyDepth > 0 && this._replicaApplyStartedAt !== null;
+        const elapsedMs = active ? Math.max(0, Date.now() - this._replicaApplyStartedAt) : 0;
+        return {
+            active,
+            stalled: active && elapsedMs >= this.replicaApplyStallMs,
+            seconds: active ? Math.floor(elapsedMs / 1000) : null
+        };
+    }
+
     /**
      * Apply a single block payload from a WebSocket event.
      *
@@ -210,6 +238,10 @@ class ClientApplier {
      * @throws {Error} when the payload has no block_index or no data map
      */
     async applyBlock(payload){
+        return await this.trackReplicaApply(() => this.applyBlockUntracked(payload));
+    }
+
+    async applyBlockUntracked(payload){
         // Clear computed roots before every attempt so early returns cannot expose
         // roots from an earlier block to ClientSync.
         this._lastComputedRoots = null;
@@ -453,6 +485,10 @@ class ClientApplier {
 
     // Apply a full snapshot after confirming that its schema matches this replica.
     async applyFullSnapshot(snapshotData){
+        return await this.trackReplicaApply(() => this.applyFullSnapshotUntracked(snapshotData));
+    }
+
+    async applyFullSnapshotUntracked(snapshotData){
         this.assertSnapshotTables(snapshotData, 'full');
 
         let dbType = (this.db && this.db.dbType) || 'indexer';
@@ -529,6 +565,10 @@ class ClientApplier {
      * @param {object} [opts]
      */
     async applyIncrementalSnapshot(snapshotData, opts){
+        return await this.trackReplicaApply(() => this.applyIncrementalSnapshotUntracked(snapshotData, opts));
+    }
+
+    async applyIncrementalSnapshotUntracked(snapshotData, opts){
         this.assertSnapshotTables(snapshotData, 'incremental');
 
         let dbType = (this.db && this.db.dbType) || 'indexer';
@@ -611,6 +651,10 @@ class ClientApplier {
     // DELETE INSERT is a plain INSERT (no PK collisions against the emptied table).
     // Decoder-only; a no-op (and a safety guard) on indexer-shaped DBs.
     async applyDispensersReplace(rows){
+        return await this.trackReplicaApply(() => this.applyDispensersReplaceUntracked(rows));
+    }
+
+    async applyDispensersReplaceUntracked(rows){
         if((this.db && this.db.dbType) !== 'decoder') return;
         if(!Array.isArray(rows)) return;
         await this.db.beginTransaction();
