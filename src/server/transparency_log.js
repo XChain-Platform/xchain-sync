@@ -305,7 +305,8 @@ class TransparencyLog {
         return null;
     }
 
-    // Indexer block identity for reorg detection: the three chained hashes joined.
+    // Indexer block identity for reorg detection: the three chained hashes joined,
+    // plus block time when the row supplies it.
     // Each hash chains only its own predecessor and the ledger preimage carries no
     // actions, so a ledger-only identity misses a replacement block that changes
     // actions or contracts alone. state_hash stays out: catch-up payloads send it
@@ -314,7 +315,15 @@ class TransparencyLog {
     static blockIdentity(row) {
         if (!row || row.ledger_hash === null || row.ledger_hash === undefined) return null;
         const part = v => (v === null || v === undefined) ? '' : String(v);
-        return part(row.ledger_hash) + '|' + part(row.actions_hash) + '|' + part(row.contract_hash);
+        const hashes = part(row.ledger_hash) + '|' + part(row.actions_hash) + '|' + part(row.contract_hash);
+        return row.block_time == null ? hashes : hashes + '/' + String(row.block_time);
+    }
+
+    static sameIdentity(a, b) {
+        if (a === null || a === undefined || b === null || b === undefined) return a === b;
+        const [aHashes, aTime] = String(a).split('/', 2);
+        const [bHashes, bTime] = String(b).split('/', 2);
+        return aHashes === bHashes && (aTime === undefined || bTime === undefined || aTime === bTime);
     }
 
     // Return the DURABLE recorded block identity for a height (blockIdentity over

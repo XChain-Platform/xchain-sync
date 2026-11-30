@@ -450,7 +450,7 @@ class ServerPoller {
         // A missing source row leaves height-drop handling to a later poll, while an
         // equal hash proves that this specific height still belongs to the same branch.
         let srcHash = await this.sourceBlockHash(this.lastPolledBlock);
-        if(srcHash === null || srcHash === this.lastPolledBlockHash) return false;
+        if(srcHash === null || TransparencyLog.sameIdentity(srcHash, this.lastPolledBlockHash)) return false;
 
         // The recorded hashes locate the fork even when the source tip stays ahead.
         let forkBlock = await this.resolveForkPoint(this.lastPolledBlock);
@@ -574,7 +574,7 @@ class ServerPoller {
     async snapshotCursorMatches(snapConn){
         if(this.lastPolledBlockHash === null) return true;
         const snapCursorHash = await this.sourceBlockHash(this.lastPolledBlock, snapConn);
-        if(snapCursorHash === this.lastPolledBlockHash) return true;
+        if(TransparencyLog.sameIdentity(snapCursorHash, this.lastPolledBlockHash)) return true;
         logger.warn('Forward batch deferred for ' + this.chain + '/' + this.network + '/' +
             this.dbType + ': block ' + this.lastPolledBlock + ' identity changed inside snapshot');
         return false;
@@ -657,7 +657,8 @@ class ServerPoller {
         let start = forkBlock;
         while(forkBlock - 1 >= 1 && this.recentBroadcastHashes.has(forkBlock - 1)){
             let belowSrc = await this.sourceBlockHash(forkBlock - 1);
-            if(belowSrc !== null && belowSrc !== this.recentBroadcastHashes.get(forkBlock - 1))
+            if(belowSrc !== null && !TransparencyLog.sameIdentity(
+                belowSrc, this.recentBroadcastHashes.get(forkBlock - 1)))
                 forkBlock = forkBlock - 1;   // this height also changed; fork is deeper
             else
                 return forkBlock;            // forkBlock-1 unchanged: true fork point
