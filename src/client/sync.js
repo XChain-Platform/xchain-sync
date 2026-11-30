@@ -2516,6 +2516,78 @@ class ClientSync {
         return { snapshotData, skipLookups };
     }
 
+    syncMetaRepairFloor(tip){
+        if(!this.syncMetaWindowArmed()) return 0;
+        const keep = parseInt(this.config['SYNC_META_RETENTION_BLOCKS'], 10);
+        const height = Number(tip);
+        if(!Number.isSafeInteger(height)) return 0;
+        return Math.max(0, height - keep + 1);
+    }
+
+    async downloadSyncMetaRepairRows(source, startBlock, endBlock){
+        let cursor = startBlock;
+        let rows = [];
+        let lastBlock = startBlock - 1;
+        while(cursor <= endBlock){
+            let url = source + '/transparency/indexer/' + encodeURIComponent(this.chain) + '/' +
+                encodeURIComponent(this.network) + '/source?from=' + cursor + '&to=' + endBlock + '&limit=1000';
+            let response = await axios.get(url, {
+                headers: this.upstreamHeaders(),
+                timeout: 300000,
+                maxContentLength: this.config['SNAPSHOT_MAX_CONTENT']
+            });
+            let body = response && response.data;
+            if(!body || !Array.isArray(body.rows))
+                throw new Error('Malformed sync_meta repair page from ' + source);
+            for(let row of body.rows){
+                let block = Number(row && row.block_index);
+                if(!Number.isSafeInteger(block) || block < cursor || block > endBlock || block <= lastBlock)
+                    throw new Error('Malformed sync_meta repair row from ' + source);
+                rows.push(row);
+                lastBlock = block;
+            }
+            if(body.next_cursor === null || body.next_cursor === undefined) break;
+            let next = Number(body.next_cursor);
+            if(!Number.isSafeInteger(next) || next <= cursor || next > endBlock)
+                throw new Error('Malformed sync_meta repair cursor from ' + source);
+            cursor = next;
+        }
+        return rows;
+    }
+
+    async repairChangedSyncMeta(source, changedEpochs, tip, reorgGeneration){
+        if(this.dbType !== 'indexer' || !changedEpochs || changedEpochs.length === 0) return true;
+        let floor = this.syncMetaRepairFloor(tip);
+        let repairs = [];
+        for(let epoch of changedEpochs){
+            let startBlock = Math.max(Number(epoch.start_block), floor);
+            let endBlock = Number(epoch.end_block);
+            if(!Number.isSafeInteger(startBlock) || !Number.isSafeInteger(endBlock) || endBlock < startBlock)
+                continue;
+            repairs.push({
+                startBlock,
+                endBlock,
+                rows: await this.downloadSyncMetaRepairRows(source, startBlock, endBlock)
+            });
+        }
+        return await this.withApplyLock(async () => {
+            if(reorgGeneration !== this._reorgGeneration) return false;
+            for(let repair of repairs)
+                await this.applier.replaceSyncMetaRange(repair.startBlock, repair.endBlock, repair.rows);
+            return true;
+        });
+    }
+
+    async repairChangedSyncMetaAfterCatchUp(source, applyResult, tip){
+        if(!applyResult || applyResult.status !== 'applied') return false;
+        let repaired = await this.repairChangedSyncMeta(
+            source, applyResult.changedMerkleEpochs, tip, applyResult.reorgGeneration);
+        if(repaired) return false;
+        this._catchUpPending = true;
+        this._catchUpTipMoved = true;
+        return true;
+    }
+
     applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip){
         return this.withApplyLock(async () => {
             if(this.incrementalCatchUpBlocked(sinceBlock)) return 'blocked';
@@ -2527,8 +2599,9 @@ class ClientSync {
             // the tip, so the pass-level hold cannot see it; nothing applies above it.
             if(this.liveVerifyPendingAtOrBelow(currentTip)) return 'pending';
             if(currentTip === dbTip){
-                await this.applier.applyIncrementalSnapshot(snapshotData);
-                return { status: 'applied', reorgGeneration: this._reorgGeneration };
+                let applied = await this.applier.applyIncrementalSnapshot(snapshotData);
+                return { status: 'applied', reorgGeneration: this._reorgGeneration,
+                    changedMerkleEpochs: applied && applied.changedMerkleEpochs };
             }
             getLogger().info('Skipping incremental catch-up from block ' + sinceBlock +
                 ': committed tip moved from ' + dbTip + ' to ' + currentTip + ' during download');
@@ -2604,6 +2677,10 @@ class ClientSync {
         // advances below, after the lookup re-page, and only when the source supplies a
         // numeric terminal height, keeping live-event gap checks aligned with the database.
         this._upsertDupKeyTarget = null;
+
+        const repairTip = (typeof snapshotData.block_height === 'number')
+            ? snapshotData.block_height : dbTip;
+        if(await this.repairChangedSyncMetaAfterCatchUp(source, applyResult, repairTip)) return true;
 
         if(await this.repageAndFinalizeCatchUp(source, snapshotData, skipLookups, applyResult)) return true;
 
@@ -2847,7 +2924,8 @@ class ClientSync {
                 since_block: dbTip,
                 tables: { merkle_epochs: (snapshotData.tables && snapshotData.tables.merkle_epochs) || [] }
             };
-            await this.applyIncrementalCatchUpUnderLock(epochSnapshot, dbTip, dbTip);
+            const applyResult = await this.applyIncrementalCatchUpUnderLock(epochSnapshot, dbTip, dbTip);
+            await this.repairChangedSyncMetaAfterCatchUp(source, applyResult, dbTip);
             return null;
         }
         if(refreshCurrentTip){
