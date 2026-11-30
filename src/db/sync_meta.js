@@ -132,6 +132,23 @@ module.exports = {
         );
     },
 
+    async deleteSyncMetaRange(startBlock, endBlock){
+        return await this.doQuery(
+            "DELETE FROM sync_meta WHERE block_index >= ? AND block_index <= ?",
+            [startBlock, endBlock]
+        );
+    },
+
+    async findMerkleEpochRoots(epochs){
+        if(!epochs || epochs.length === 0) return [];
+        return await this.doQuery(
+            `SELECT epoch, merkle_root
+             FROM merkle_epochs
+             WHERE epoch IN (` + epochs.map(() => '?').join(', ') + `)`,
+            epochs
+        );
+    },
+
     // Decoder content hashes for one block range, in block order.
     async findBlockHashesBetween(startBlock, endBlock, conn){
         return await this.doQuery(

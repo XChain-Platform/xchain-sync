@@ -568,6 +568,29 @@ class ClientApplier {
         return await this.trackReplicaApply(() => this.applyIncrementalSnapshotUntracked(snapshotData, opts));
     }
 
+    async changedMerkleEpochRanges(rows){
+        if(!rows || rows.length === 0) return [];
+        let epochs = [];
+        let seen = new Set();
+        for(let row of rows){
+            let epoch = Number(row.epoch);
+            if(Number.isSafeInteger(epoch) && !seen.has(epoch)){
+                seen.add(epoch);
+                epochs.push(epoch);
+            }
+        }
+        let existing = [];
+        for(let i = 0; i < epochs.length; i += 500)
+            existing.push(...await this.db.findMerkleEpochRoots(epochs.slice(i, i + 500)));
+        let roots = new Map(existing.map(row => [String(row.epoch), row.merkle_root]));
+        return rows.filter(row => roots.has(String(row.epoch)) &&
+            !sameKeyValue(roots.get(String(row.epoch)), row.merkle_root)).map(row => ({
+            epoch: Number(row.epoch),
+            start_block: Number(row.start_block),
+            end_block: Number(row.end_block)
+        }));
+    }
+
     async applyIncrementalSnapshotUntracked(snapshotData, opts){
         this.assertSnapshotTables(snapshotData, 'incremental');
 
@@ -582,6 +605,7 @@ class ClientApplier {
 
         await this.db.beginTransaction();
         try {
+            let changedMerkleEpochs = await this.changedMerkleEpochRanges(snapshotData.tables.merkle_epochs);
             await this.insertSnapshotTables(snapshotData.tables, opts);
             // Rebuild balances if this snapshot touched credits/debits. The
             // incremental catch-up inserts new credit/debit rows, but the
@@ -615,11 +639,27 @@ class ClientApplier {
             if((await this.db.commitTransaction()) === false)
                 throw new Error('incremental snapshot: no open transaction at commit; nothing was committed');
             logger.info('Incremental snapshot applied (' + this.util.getTimer(timer) + ')');
+            return { changedMerkleEpochs };
         } catch(e){
             await rollbackPreservingError(this.db, e, 'Incremental snapshot apply');
             logger.error(util.format('Error applying incremental snapshot:', e));
             throw e;
         }
+    }
+
+    async replaceSyncMetaRange(startBlock, endBlock, rows){
+        return await this.trackReplicaApply(async () => {
+            await this.db.beginTransaction();
+            try {
+                await this.db.deleteSyncMetaRange(startBlock, endBlock);
+                if(rows && rows.length) await this.insertRows('sync_meta', rows);
+                if((await this.db.commitTransaction()) === false)
+                    throw new Error('sync_meta repair: no open transaction at commit; nothing was committed');
+            } catch(e){
+                await rollbackPreservingError(this.db, e, 'sync_meta repair');
+                throw e;
+            }
+        });
     }
 
     // One incremental snapshot's tables, inserted in payload order inside the
