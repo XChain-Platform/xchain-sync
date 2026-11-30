@@ -72,6 +72,10 @@ describe('ClientSync source-authoritative sync_meta repair', function(){
         assert.deepStrictEqual(rows.map(row => row.block_index), [91, 93]);
         assert.ok(!rows.some(row => row.block_index === 92));
     });
+});
+
+describe('ClientSync sync_meta repair retention floor', function(){
+    registerClientSyncHooks(assignState);
 
     it('skips rows below the armed client retention floor', async function(){
         config.SYNC_MODE = 'client';
