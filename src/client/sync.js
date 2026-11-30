@@ -4532,7 +4532,7 @@ class ClientSync {
         if(event.state_hash != null && stored.state_hash != null &&
            event.state_hash !== stored.state_hash) return true;
         if(event.block_time == null || stored.block_time == null) return false;
-        return Number(event.block_time) !== Number(stored.block_time);
+        return String(event.block_time) !== String(stored.block_time);
     }
 
     async handleBelowTipDuplicate(event, sourceIndex){
