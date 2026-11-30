@@ -53,10 +53,9 @@ function populatedDuringSync() {
         server = new ServerProcess(sourceDb, SERVER_PORT);
         await server.start();
         // The poller's default init skips history (production semantic);
-        // for transparency we need recordBlock to fire for the pre-seeded
-        // blocks, so reset the cursor and force a poll cycle.
-        server.poller.lastPolledBlock = 0;
-        await server.poll();
+        // for transparency we need recordBlock to fire for every pre-seeded
+        // block, so replay from the start, resetting the cursor and its hash.
+        await server.replayFromStart();
 
         // Wait on the transparency endpoint itself; /status reads sourceDb
         // directly, so it reports block_height=20 the instant the seed is
@@ -107,9 +106,8 @@ function afterReorg() {
 
         server = new ServerProcess(sourceDb, SERVER_PORT);
         await server.start();
-        // Same pre-seeded-history poller-cursor reset as 8.1 above.
-        server.poller.lastPolledBlock = 0;
-        await server.poll();
+        // Same pre-seeded-history replay as 8.1 above.
+        await server.replayFromStart();
 
         // Wait for all blocks to be logged
         await waitFor(async () => {
@@ -164,9 +162,8 @@ function pagination() {
 
         server = new ServerProcess(sourceDb, SERVER_PORT);
         await server.start();
-        // Same pre-seeded-history poller-cursor reset as 8.1 above.
-        server.poller.lastPolledBlock = 0;
-        await server.poll();
+        // Same pre-seeded-history replay as 8.1 above.
+        await server.replayFromStart();
 
         // Wait for all blocks to be logged
         await waitFor(async () => {
@@ -214,8 +211,7 @@ function merkleProofRoundTrip() {
 
         server = new ServerProcess(sourceDb, SERVER_PORT);
         await server.start();
-        server.poller.lastPolledBlock = 0;
-        await server.poll();
+        await server.replayFromStart();
 
         // Wait until the epoch root is committed (root/latest returns non-null)
         await waitFor(async () => {

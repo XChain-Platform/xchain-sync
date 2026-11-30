@@ -127,10 +127,8 @@ class ServerProcess {
 
         // Initialize poller state to match production semantics: lastPolledBlock
         // starts at the current chain tip, so the poll loop only streams *new*
-        // blocks. Tests that need the poller to also process pre-seeded blocks
-        // (e.g. transparency tests asserting on sync_meta) should set
-        // `server.poller.lastPolledBlock = 0` and then `await server.poll()`
-        // before asserting.
+        // blocks. Tests that need the poller to process pre-seeded history use
+        // replayFromStart(), which rewinds the cursor and its paired identity.
         this.poller.lastPolledBlock = await this.sourceDb.getLastBlock();
         // Also seed lastPolledBlockHash, exactly as production ServerPoller.start()
         // does. Without it the hash stays null and the net-forward reorg guard
@@ -224,6 +222,16 @@ class ServerProcess {
             finally { this.pollCycles++; this._pollInFlight = null; }
         })();
         await this._pollInFlight;
+    }
+
+    // Test-only history replay. The production cursor guard treats the height
+    // and hash as one identity, so an artificial rewind must reset both before
+    // polling or the pinned-snapshot check correctly refuses the mismatched pair.
+    async replayFromStart() {
+        while (this._pollInFlight) await this._pollInFlight;
+        this.poller.lastPolledBlock = 0;
+        this.poller.lastPolledBlockHash = null;
+        await this.poll();
     }
 
     // Drain poll cycles until the poller has processed (hashed + recorded)
