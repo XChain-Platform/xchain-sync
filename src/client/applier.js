@@ -568,6 +568,33 @@ class ClientApplier {
         return await this.trackReplicaApply(() => this.applyIncrementalSnapshotUntracked(snapshotData, opts));
     }
 
+    async applyMerkleEpochsRefresh(schemaVersion, rows){
+        return await this.trackReplicaApply(
+            () => this.applyMerkleEpochsRefreshUntracked(schemaVersion, rows));
+    }
+
+    async applyMerkleEpochsRefreshUntracked(schemaVersion, rows){
+        const dbType = (this.db && this.db.dbType) || 'indexer';
+        const expectedVersion = SCHEMA_VERSION[dbType];
+        if(schemaVersion !== expectedVersion){
+            throw new Error('Schema version mismatch: server=' + schemaVersion + ' client=' + expectedVersion +
+                '; restart the validator after upgrading the server');
+        }
+        if(!Array.isArray(rows) || rows.length === 0) return { changedMerkleEpochs: [] };
+
+        await this.db.beginTransaction();
+        try {
+            const changedMerkleEpochs = await this.changedMerkleEpochRanges(rows);
+            await this.insertRows('merkle_epochs', rows, { authoritativeSnapshot: true });
+            if((await this.db.commitTransaction()) === false)
+                throw new Error('merkle epoch refresh: no open transaction at commit; nothing was committed');
+            return { changedMerkleEpochs };
+        } catch(e){
+            await rollbackPreservingError(this.db, e, 'Merkle epoch refresh');
+            throw e;
+        }
+    }
+
     async changedMerkleEpochRanges(rows){
         if(!rows || rows.length === 0) return [];
         let epochs = [];

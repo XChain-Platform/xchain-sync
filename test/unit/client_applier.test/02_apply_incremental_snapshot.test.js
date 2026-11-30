@@ -164,6 +164,40 @@ function registerIncrementalSnapshotCases2(){
         assert.strictEqual(db.rollbackTransaction.calledOnce, true);
     });
 }
+
+function registerMerkleEpochRefreshCases(){
+    it('upserts only epoch rows and reports changed ranges', async function(){
+        db.findMerkleEpochRoots = sinon.stub().resolves([{ epoch: 2, merkle_root: 'old' }]);
+        const row = { id: 91, epoch: 2, start_block: 10, end_block: 19,
+            merkle_root: 'corrected', leaf_count: 10 };
+
+        const result = await applier.applyMerkleEpochsRefresh(SCHEMA_VERSION.indexer, [row]);
+        const queries = db.doQuery.getCalls().map(call => call.args[0]);
+        const insert = queries.find(sql => /^INSERT INTO `merkle_epochs`/.test(sql));
+
+        assert.ok(insert && insert.includes('ON DUPLICATE KEY UPDATE'));
+        assert.ok(!insert.includes('`id`'));
+        assert.deepStrictEqual(result.changedMerkleEpochs,
+            [{ epoch: 2, start_block: 10, end_block: 19 }]);
+        assert.strictEqual(queries.some(sql => /state_tree_roots|smt_nodes|FROM credits|FROM debits/.test(sql)), false);
+        assert.strictEqual(db.commitTransaction.calledOnce, true);
+    });
+
+    it('checks schema before opening a transaction', async function(){
+        await assert.rejects(() => applier.applyMerkleEpochsRefresh('wrong', [{ epoch: 2 }]),
+            /Schema version mismatch/);
+        assert.strictEqual(db.beginTransaction.called, false);
+    });
+
+    it('rolls back and rethrows an epoch insert failure', async function(){
+        db.doQuery.rejects(new Error('epoch write failed'));
+        await assert.rejects(
+            () => applier.applyMerkleEpochsRefresh(SCHEMA_VERSION.indexer, [{ epoch: 2 }]),
+            /epoch write failed/);
+        assert.strictEqual(db.rollbackTransaction.calledOnce, true);
+        assert.strictEqual(db.commitTransaction.called, false);
+    });
+}
 describe('ClientApplier', function(){
     registerHooks();
 
@@ -173,4 +207,5 @@ describe('ClientApplier', function(){
         registerIncrementalSnapshotRepairCases();
         registerIncrementalSnapshotCases2();
     });
+    describe('applyMerkleEpochsRefresh', registerMerkleEpochRefreshCases);
 });

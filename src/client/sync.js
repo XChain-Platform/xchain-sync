@@ -2588,7 +2588,7 @@ class ClientSync {
         return true;
     }
 
-    applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip){
+    applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip, applySnapshot){
         return this.withApplyLock(async () => {
             if(this.incrementalCatchUpBlocked(sinceBlock)) return 'blocked';
             let currentTip = await this.db.getLastBlock(null, { rethrow: true });
@@ -2599,7 +2599,8 @@ class ClientSync {
             // the tip, so the pass-level hold cannot see it; nothing applies above it.
             if(this.liveVerifyPendingAtOrBelow(currentTip)) return 'pending';
             if(currentTip === dbTip){
-                let applied = await this.applier.applyIncrementalSnapshot(snapshotData);
+                const apply = applySnapshot || (data => this.applier.applyIncrementalSnapshot(data));
+                const applied = await apply(snapshotData);
                 return { status: 'applied', reorgGeneration: this._reorgGeneration,
                     changedMerkleEpochs: applied && applied.changedMerkleEpochs };
             }
@@ -2918,13 +2919,20 @@ class ClientSync {
         let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
             source, sinceBlock, refreshCurrentTip);
         if(refreshCurrentTip && snapshotData.block_height === dbTip){
+            const rows = (snapshotData.tables && snapshotData.tables.merkle_epochs) || [];
+            if(rows.length === 0) return null;
             const epochSnapshot = {
                 schema_version: snapshotData.schema_version,
                 block_height: dbTip,
                 since_block: dbTip,
-                tables: { merkle_epochs: (snapshotData.tables && snapshotData.tables.merkle_epochs) || [] }
+                tables: { merkle_epochs: rows }
             };
-            const applyResult = await this.applyIncrementalCatchUpUnderLock(epochSnapshot, dbTip, dbTip);
+            const applyResult = await this.applyIncrementalCatchUpUnderLock(
+                epochSnapshot,
+                dbTip,
+                dbTip,
+                data => this.applier.applyMerkleEpochsRefresh(data.schema_version, data.tables.merkle_epochs)
+            );
             await this.repairChangedSyncMetaAfterCatchUp(source, applyResult, dbTip);
             return null;
         }
