@@ -35,11 +35,8 @@ function buildInfraMessage(event, infraTables, subs){
         if(ws._syncMode === 'infra-only'){ hasInfraOnly = true; break; }
     }
     if(hasInfraOnly && event && event.data && infraTables){
-        // Block payloads carry rows under `data` (same key the full-message
-        // wire encoding reads above and ServerPoller writes); filtering on
-        // `event.tables` left infraMessage null, so infra-only subscribers
-        // silently received the full block. Filter `data` and re-emit it
-        // under `data` so the consumer decodes the infra subset identically.
+        // Filter block rows from `data`, then re-emit that key; filtering
+        // `event.tables` leaves infra-only subscribers receiving the full block.
         let filteredTables = {};
         for(let tbl of Object.keys(event.data)){
             if(infraTables.has(tbl)){
@@ -72,25 +69,9 @@ module.exports = {
         this.statusData.set(this.key(chain, network, dbType), statusObj);
     },
 
-    // The ONE read path for a cached status object, freshness enforced.
-    //
-    // statusData is an overwrite-only cache that ServerPoller.updateStatus writes only
-    // on a SUCCESSFUL database read, and its callers swallow the rejection
-    // (ServerPoller.js: `await this.updateStatus().catch(() => {})`). So a throw, a
-    // hung query or a stopped poller leaves the last HEALTHY object in place and every
-    // reader here keeps re-serving it: the periodic broadcast, the new-subscriber
-    // snapshot, the validator-lag view and REST /status. Nothing downstream can catch
-    // it, because status events keep arriving on time, which is exactly what the
-    // consumer's 180s silence timeout watches for.
-    //
-    // Past SYNC_STATUS_MAX_AGE_MS the measurement is no longer evidence, so the
-    // FRESHNESS verdict expires: replica_stale goes true (fail closed, the posture
-    // readReplicaStatus and applyReplicaFreshness already take), replica_seconds_behind
-    // becomes null because it is now unknowable, and status_stale plus measured_age_ms
-    // say why. Heights and hashes are deliberately KEPT: they are the diagnostics an
-    // operator needs during exactly this outage, and nulling block_height would make a
-    // measurement failure indistinguishable from a source at height 0. An undated object
-    // (never written by updateStatus) is returned as-is, never demoted on a guess.
+    // Expire successfully-read cached status after SYNC_STATUS_MAX_AGE_MS: fail closed
+    // on replica freshness while retaining diagnostic heights and hashes.
+    // Return undated status unchanged because its age is unknowable.
     getStatus(chain, network, dbType){
         let status = this.statusData.get(this.key(chain, network, dbType));
         if(!status || typeof status.measured_at !== 'number') return status || null;
@@ -106,20 +87,16 @@ module.exports = {
         });
     },
 
-    // Broadcast an event to all subscribers for a chain/network/dbType.
-    // dbType is read from event.dbType (set by ServerPoller), falling back to 'indexer'.
-    // For block events with a `tables` payload, infra-only subscribers receive a filtered
-    // version containing only infrastructure tables (passed in as `infraTables`).
+    // Broadcast by chain/network/event.dbType, defaulting dbType to indexer.
+    // Infra-only block subscribers receive only `infraTables` rows from `data`.
     broadcast(chain, network, event, infraTables){
         let dbType = (event && event.dbType) || 'indexer';
         let key  = this.key(chain, network, dbType);
         let subs = this.subscribers.get(key);
         if(!subs || subs.size === 0) return;
 
-        // Encode binary (Buffer) columns to the base64 wire sentinel before
-        // serializing. Block payloads carry rows under `data`; without this,
-        // JSON.stringify mangles Buffers and the replica's blob columns corrupt
-        // (see src/util/wire_codec.js).
+        // Encode Buffer columns from `data` before JSON serialization to prevent
+        // replica blob corruption (see src/util/wire_codec.js).
         let wireEvent = event;
         if(event && (event.data || event.updated_rows)){
             wireEvent = Object.assign({}, event);
@@ -132,11 +109,8 @@ module.exports = {
         let fullMessage = JSON.stringify(wireEvent, bigIntReplacer);
         let infraMessage = buildInfraMessage(event, infraTables, subs);
 
-        // Track the highest block height pushed to each subscriber, so /status can
-        // report per-subscriber lag against the applied height each one reports back.
-        // Only 'block' events advance this cursor (reorgs/status carry no applied
-        // progression). send may evict a backpressured subscriber, but writing the
-        // field on an already-removed ws is harmless.
+        // Advance subscriber lag cursors only for block events; reorg and status
+        // events do not represent applied progression.
         let sentBlock = (event && event.type === 'block' && typeof event.block_index === 'number')
             ? event.block_index : null;
 
@@ -151,16 +125,8 @@ module.exports = {
         }
     },
 
-    // Return per-subscriber lag info for a chain/network/dbType, used by /status.
-    // Each entry: { ip, lastSentBlock, appliedBlock, lag, heartbeatReceived, lagStatus }.
-    // lastSentBlock is null until the first block is broadcast; appliedBlock is null
-    // until the subscriber sends its first heartbeat; lag (lastSentBlock - appliedBlock)
-    // is null whenever either side is unavailable. heartbeatReceived is true once the
-    // subscriber has reported an applied block at least once; it lets callers tell a
-    // caught-up subscriber (lag 0) apart from one that has never reported (lag null
-    // because it is unknown, not because it is in sync). Clients that never send a
-    // heartbeat (legacy builds, third-party validators) stay heartbeatReceived:false.
-    // A height above the served tip (it fell on a reorg) gives lag null, 'unknown'.
+    // Lag remains unknown until both sent and heartbeat heights exist; zero means caught up.
+    // A heartbeat height above the served tip after a reorg is also unknown.
     getSubscribers(chain, network, dbType){
         let subs = this.subscribers.get(this.key(chain, network, dbType));
         if(!subs) return [];
@@ -178,13 +144,8 @@ module.exports = {
                 appliedBlock: applied,
                 lag,
                 heartbeatReceived,
-                // lagStatus is an explicit machine-readable signal so an operator or
-                // alerting script does not have to interpret what a null `lag` means.
-                // 'known':   a heartbeat established a baseline, so `lag` is a real
-                //            number (including a genuine 0 = caught up).
-                // 'unknown': no heartbeat yet, so `lag` is null because it is
-                //            undetermined, NOT because the subscriber is in sync.
-                //            Scanning only for non-zero `lag` would silently skip these.
+                // Keep unknown lag explicit so consumers never treat null as caught up;
+                // known lag includes a genuine zero.
                 lagStatus: heartbeatReceived ? 'known' : 'unknown'
             });
         }
@@ -212,16 +173,8 @@ module.exports = {
 
         let data = isPreSerialized ? message : JSON.stringify(message, bigIntReplacer);
 
-        // Backpressure: drop a peer only when it is genuinely stuck, not merely slow.
-        // Two independent signals on the OS send buffer:
-        //   1) a hard byte ceiling - the peer is accumulating unboundedly
-        //      (server-memory risk);
-        //   2) a non-draining stall timeout - the buffer has not made any downward
-        //      progress for WS_BACKPRESSURE_STALL_MS. The stall timer resets on ANY
-        //      drop in bufferedAmount, so a slow-but-draining replica keeps resetting
-        //      and stays connected instead of being force-dropped into a re-bootstrap
-        //      thrash loop (the old count-based check dropped it because the buffer
-        //      rarely returned to exactly zero under load).
+        // Drop peers at the hard buffer ceiling or after a non-draining stall.
+        // Reset the stall window on any downward progress so slow replicas stay connected.
         let buffered = ws.bufferedAmount;
         let drop     = null;
         if(buffered > this.config['WS_BACKPRESSURE_MAX_BYTES']){
@@ -267,30 +220,8 @@ module.exports = {
         return true;
     },
 
-    // Return per-validator heartbeat state for a chain/network/dbType.
-    //
-    // Shape: { validators: { <id>: {...} }, total, expected_total, unknown_count }.
-    //   validators:     map keyed by validator_id; each entry carries
-    //                   lag_blocks = source block_height - applied_height (null when
-    //                   undeterminable) and a `status` of 'known' | 'unknown' |
-    //                   'stale' | 'absent'.
-    //   total:          live (non-stale) validators with a heartbeat on record. Stale
-    //                   entries stay visible in the map but are excluded here, so a
-    //                   validator going stale decrements the count, which is the only
-    //                   meaningful erosion signal an operator gets.
-    //   expected_total: size of the EXPECTED_VALIDATORS roster, or null when unconfigured.
-    //                   It is the denominator: total < expected_total means a federation
-    //                   member is missing.
-    //   unknown_count:  on-record entries whose lag_blocks is null because the source
-    //                   height is not yet known, so their lag is unknown rather than 0.
-    //
-    // Two statuses close silent-loss gaps a heartbeat-only view would have. 'stale' marks
-    // a validator whose last_seen lapsed past the TTL, transitioned in place rather than
-    // deleted so a restarted or briefly-partitioned validator stays visible with its last
-    // known applied_height. 'absent' is a roster member that has never POSTed at all,
-    // which without the roster (misconfigured sync URL, partitioned before its first
-    // POST) would be completely invisible. With no roster configured, 'absent' entries
-    // never appear and expected_total is null.
+    // Exclude stale validators from `total` but retain their last applied height.
+    // Surface expected validators that never reported as absent; null lag means unknown.
     getValidatorHeartbeats(chain, network, dbType){
         let key = this.key(chain, network, dbType);
         let map = this.validatorHeartbeats.get(key);
@@ -307,10 +238,7 @@ module.exports = {
         let total = 0;
         if(map){
             for(let [id, entry] of map){
-                // Only count live (non-stale) entries in `total` so that a validator
-                // transitioning from healthy to stale is reflected as a drop in total
-                // rather than being invisible. The 'stale' entry remains visible in
-                // the validators map but no longer props up the denominator.
+                // Exclude stale entries from `total` while retaining them in the map.
                 if(entry.status !== 'stale') total++;
                 // Above the served tip (it fell on a reorg) is unknown, never caught up.
                 let tip = this.servedTip(chain, network, dbType, null);
@@ -323,10 +251,7 @@ module.exports = {
                     applied_block_time: entry.applied_block_time,
                     last_seen:          new Date(entry.last_seen).toISOString(),
                     lag_blocks:         lagBlocks,
-                    // 'stale' (lapsed past the TTL) takes precedence over the lag-based
-                    // status; otherwise 'unknown' when lag_blocks could not be computed
-                    // (source height not yet known) so the validator's distance from the
-                    // tip is undetermined, not 0.
+                    // Stale takes precedence; an uncomputable lag is unknown, not zero.
                     status:             entry.status === 'stale' ? 'stale'
                                           : (lagBlocks === null ? 'unknown' : 'known')
                 };
@@ -352,21 +277,9 @@ module.exports = {
         return { validators, total, expected_total: expectedTotal, unknown_count: unknownCount };
     },
 
-    // Age out named-validator entries whose last_seen is older than thresholdMs.
-    // Called on a periodic interval from api.js (server mode only).
-    //
-    // An active entry past the TTL is transitioned to a 'stale' status IN PLACE rather
-    // than deleted, so a validator that restarted or briefly partitioned stays visible
-    // in /validator-status (with its last known applied_height) instead of silently
-    // disappearing. recordValidatorHeartbeat() overwrites the entry with a fresh,
-    // status-less record on the next POST, so a recovered validator returns to
-    // 'known'/'unknown' automatically.
-    //
-    // To keep memory bounded (validator_id is caller-supplied, so soft-delete alone
-    // would let arbitrary ids accumulate forever), a stale entry that is NOT in the
-    // expected roster is hard-removed once it has been stale for a further thresholdMs
-    // window. Roster members are kept indefinitely (bounded by the roster size) so a
-    // genuinely-expected validator stays surfaced as 'stale' until it reports again.
+    // Keep expired validators stale in place so their last height remains visible.
+    // After another TTL, remove unrostered stale IDs to bound caller-controlled growth;
+    // retain roster members until a fresh heartbeat overwrites their stale state.
     evictStaleValidators(thresholdMs){
         let now = Date.now();
         let expected = new Set(this.config['EXPECTED_VALIDATORS'] || []);

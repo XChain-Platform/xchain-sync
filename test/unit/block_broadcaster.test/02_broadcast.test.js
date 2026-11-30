@@ -9,6 +9,7 @@
 // contact legal@dankest.llc.
 
 const assert = require('assert');
+const fs = require('fs');
 const sinon  = require('sinon');
 const WebSocket = require('ws');
 const BlockBroadcaster = require('../../../src/server/block_broadcaster');
@@ -31,6 +32,14 @@ function mockWs(ip){
 
 function mockReq(ip){
     return { headers: {}, socket: { remoteAddress: ip || '127.0.0.1' } };
+}
+
+function findLongLineCommentBlocks(source){
+    return source.split('\n').reduce((runs, line) => {
+        if(/^\s*\/\//.test(line)) runs[runs.length - 1].push(line);
+        else if(runs[runs.length - 1].length) runs.push([]);
+        return runs;
+    }, [[]]).filter(run => run.length > 3);
 }
 
 let broadcaster, config;
@@ -99,6 +108,13 @@ describe('BlockBroadcaster', function(){
             assert.ok(!('actions' in infraMsg.data), 'non-infra table must be filtered out');
         });
 
+    });
+});
+
+describe('broadcast implementation comments', function(){
+    it('keeps line-comment blocks to three lines or fewer', function(){
+        const source = fs.readFileSync(require.resolve('../../../src/server/block_broadcaster/broadcast_and_heartbeats'), 'utf8');
+        assert.deepStrictEqual(findLongLineCommentBlocks(source), []);
     });
 });
 
