@@ -684,6 +684,13 @@ class ServerPoller {
         let readRange;
         if(this.transparencyLog){
             rangeDb = this.transparencyLog.db;
+            if(typeof this.transparencyLog.findIdentityRows === 'function'){
+                const rows = await this.transparencyLog.findIdentityRows(floor, cursor);
+                return rows.map(row => ({
+                    block_index: row.block_index,
+                    hash: TransparencyLog.blockIdentity(row)
+                }));
+            }
             if(!rangeDb || typeof rangeDb.findSyncMetaLeaves !== 'function')
                 return await this.readStableReorgWindow(floor, cursor);
             readRange = async conn => {

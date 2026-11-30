@@ -326,14 +326,14 @@ class TransparencyLog {
         return aHashes === bHashes && (aTime === undefined || bTime === undefined || aTime === bTime);
     }
 
-    // Return the DURABLE recorded block identity for a height (blockIdentity over
-    // the hashes this node broadcast when it recorded the block), or null if the
-    // block was never recorded. Used by ServerPoller to seed its net-forward reorg
-    // guard from the pre-reorg record rather than a fresh (post-reorg) source read,
-    // so a reorg that completed entirely during downtime is still detected on the
-    // first poll after restart. Indexer-only (the decoder has no transparency log).
+    async findIdentityRows(startBlock, endBlock) { return await this.db.findSyncMetaRange(startBlock, endBlock, endBlock - startBlock + 1); }
+
+    // Return the durable recorded identity for restart reorg detection, or null
+    // when the block was never recorded. Indexer-only because the decoder has no
+    // transparency log.
     async getRecordedHash(height) {
-        let rows = await this.db.getRecordedBlockHashes(height);
+        let rows = await this.findIdentityRows(height, height);
+        if(rows.length === 0) rows = await this.db.getRecordedBlockHashes(height);
         return rows.length > 0 ? TransparencyLog.blockIdentity(rows[0]) : null;
     }
 
