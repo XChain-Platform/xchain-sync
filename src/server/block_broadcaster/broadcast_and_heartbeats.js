@@ -37,6 +37,7 @@ function buildInfraMessage(event, infraTables, subs){
     if(hasInfraOnly && event && event.data && infraTables){
         // Filter block rows from `data`, then re-emit that key; filtering
         // `event.tables` leaves infra-only subscribers receiving the full block.
+        // Keeping the key identical preserves consumer decoding of filtered payloads.
         let filteredTables = {};
         for(let tbl of Object.keys(event.data)){
             if(infraTables.has(tbl)){
@@ -72,6 +73,17 @@ module.exports = {
     // Expire successfully-read cached status after SYNC_STATUS_MAX_AGE_MS: fail closed
     // on replica freshness while retaining diagnostic heights and hashes.
     // Return undated status unchanged because its age is unknowable.
+
+    // Only successful database reads refresh this overwrite-only cache. A failed or
+    // hung poll leaves the last healthy value while periodic status sends continue,
+    // preventing a consumer silence timeout from detecting measurement loss.
+
+    // Once stale, replica_seconds_behind is unknowable and must be null. status_stale
+    // and measured_age_ms distinguish measurement failure from actual height zero;
+    // retained chain positions remain diagnostics for operators.
+
+    // Every status view uses this accessor, so expiry applies equally to broadcasts,
+    // initial subscriber snapshots, validator lag, and REST responses.
     getStatus(chain, network, dbType){
         let status = this.statusData.get(this.key(chain, network, dbType));
         if(!status || typeof status.measured_at !== 'number') return status || null;
@@ -89,6 +101,7 @@ module.exports = {
 
     // Broadcast by chain/network/event.dbType, defaulting dbType to indexer.
     // Infra-only block subscribers receive only `infraTables` rows from `data`.
+    // Subscriber keys isolate db types so decoder and indexer streams cannot cross.
     broadcast(chain, network, event, infraTables){
         let dbType = (event && event.dbType) || 'indexer';
         let key  = this.key(chain, network, dbType);
@@ -97,6 +110,7 @@ module.exports = {
 
         // Encode Buffer columns from `data` before JSON serialization to prevent
         // replica blob corruption (see src/util/wire_codec.js).
+        // The wire sentinel preserves binary types that JSON.stringify would reshape.
         let wireEvent = event;
         if(event && (event.data || event.updated_rows)){
             wireEvent = Object.assign({}, event);
@@ -111,9 +125,13 @@ module.exports = {
 
         // Advance subscriber lag cursors only for block events; reorg and status
         // events do not represent applied progression.
+        // Status compares this cursor with the heartbeat-applied height.
         let sentBlock = (event && event.type === 'block' && typeof event.block_index === 'number')
             ? event.block_index : null;
 
+        // send may evict a backpressured socket before cursor assignment. Updating the
+        // detached object remains harmless and avoids coupling delivery accounting to
+        // subscription mutation.
         for(let ws of subs){
             if(ws._syncMode === 'infra-only' && infraMessage){
                 this.send(ws, infraMessage, true);
@@ -127,6 +145,7 @@ module.exports = {
 
     // Lag remains unknown until both sent and heartbeat heights exist; zero means caught up.
     // A heartbeat height above the served tip after a reorg is also unknown.
+    // Clamp ordinary negative lag to zero, but never clamp a height above the served tip.
     getSubscribers(chain, network, dbType){
         let subs = this.subscribers.get(this.key(chain, network, dbType));
         if(!subs) return [];
@@ -138,6 +157,9 @@ module.exports = {
             let aboveTip = applied !== null && tip !== null && applied > tip;
             let lag = (lastSent !== null && applied !== null && !aboveTip) ? Math.max(0, lastSent - applied) : null;
             let heartbeatReceived = ws._syncAppliedBlock !== null && !aboveTip;
+            // heartbeatReceived means the applied baseline is valid, not merely present.
+            // Reorg-invalidated heights and clients that never report both stay unknown,
+            // preventing alerts from silently reading them as synchronized.
             out.push({
                 ip: ws._syncIp || null,
                 lastSentBlock: lastSent,
@@ -146,6 +168,7 @@ module.exports = {
                 heartbeatReceived,
                 // Keep unknown lag explicit so consumers never treat null as caught up;
                 // known lag includes a genuine zero.
+                // Clients without heartbeats remain explicitly unknown.
                 lagStatus: heartbeatReceived ? 'known' : 'unknown'
             });
         }
@@ -175,6 +198,11 @@ module.exports = {
 
         // Drop peers at the hard buffer ceiling or after a non-draining stall.
         // Reset the stall window on any downward progress so slow replicas stay connected.
+        // The byte ceiling bounds server memory before a stalled timer has elapsed.
+
+        // A flat or growing buffer continues one stall window; any reduction resets it.
+        // This keeps slow but draining replicas connected and prevents repeated bootstrap
+        // churn under sustained traffic.
         let buffered = ws.bufferedAmount;
         let drop     = null;
         if(buffered > this.config['WS_BACKPRESSURE_MAX_BYTES']){
@@ -222,6 +250,15 @@ module.exports = {
 
     // Exclude stale validators from `total` but retain their last applied height.
     // Surface expected validators that never reported as absent; null lag means unknown.
+    // expected_total is null when no roster establishes a denominator.
+
+    // `total` counts live recorded validators; `unknown_count` counts records whose lag
+    // cannot be computed. Status is known, unknown, stale, or absent so operators can
+    // distinguish distance, liveness, and membership gaps.
+
+    // Stale entries stay visible but cannot prop up total. Roster members absent before
+    // their first POST must appear, while unconfigured rosters must not invent absent
+    // validators.
     getValidatorHeartbeats(chain, network, dbType){
         let key = this.key(chain, network, dbType);
         let map = this.validatorHeartbeats.get(key);
@@ -239,6 +276,8 @@ module.exports = {
         if(map){
             for(let [id, entry] of map){
                 // Exclude stale entries from `total` while retaining them in the map.
+                // That decrement is the liveness erosion signal; deletion would hide both
+                // the outage and last reported height.
                 if(entry.status !== 'stale') total++;
                 // Above the served tip (it fell on a reorg) is unknown, never caught up.
                 let tip = this.servedTip(chain, network, dbType, null);
@@ -252,6 +291,8 @@ module.exports = {
                     last_seen:          new Date(entry.last_seen).toISOString(),
                     lag_blocks:         lagBlocks,
                     // Stale takes precedence; an uncomputable lag is unknown, not zero.
+                    // Source height unavailable and heartbeat above tip both make lag unknown.
+                    // This prevents either condition from being reported as caught up.
                     status:             entry.status === 'stale' ? 'stale'
                                           : (lagBlocks === null ? 'unknown' : 'known')
                 };
@@ -280,6 +321,10 @@ module.exports = {
     // Keep expired validators stale in place so their last height remains visible.
     // After another TTL, remove unrostered stale IDs to bound caller-controlled growth;
     // retain roster members until a fresh heartbeat overwrites their stale state.
+
+    // A fresh heartbeat replaces the stale record and restores normal status. Roster
+    // retention is bounded by configured membership; unrostered caller IDs need eventual
+    // removal to keep memory bounded.
     evictStaleValidators(thresholdMs){
         let now = Date.now();
         let expected = new Set(this.config['EXPECTED_VALIDATORS'] || []);
