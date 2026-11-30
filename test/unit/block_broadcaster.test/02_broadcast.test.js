@@ -15,6 +15,41 @@ const WebSocket = require('ws');
 const BlockBroadcaster = require('../../../src/server/block_broadcaster');
 const { getInfraTables } = require('../../../src/schema/replicated_tables');
 
+const BINDING_COMMENT_CONSTRAINTS = [
+    'filtering `event.tables` leaves infra-only subscribers receiving the full block',
+    'Keeping the key identical preserves consumer decoding of filtered payloads',
+    'Only successful database reads refresh this overwrite-only cache',
+    'preventing a consumer silence timeout from detecting measurement loss',
+    'replica_seconds_behind is unknowable and must be null',
+    'distinguish measurement failure from actual height zero',
+    'Return undated status unchanged because its age is unknowable',
+    'Every status view uses this accessor',
+    'defaulting dbType to indexer',
+    'Subscriber keys isolate db types so decoder and indexer streams cannot cross',
+    'wire sentinel preserves binary types that JSON.stringify would reshape',
+    'Advance subscriber lag cursors only for block events',
+    'send may evict a backpressured socket before cursor assignment',
+    'Lag remains unknown until both sent and heartbeat heights exist; zero means caught up',
+    'heartbeat height above the served tip after a reorg is also unknown',
+    'Clamp ordinary negative lag to zero',
+    'Reorg-invalidated heights and clients that never report both stay unknown',
+    'never treat null as caught up',
+    'Drop peers at the hard buffer ceiling or after a non-draining stall',
+    'Reset the stall window on any downward progress so slow replicas stay connected',
+    'byte ceiling bounds server memory before a stalled timer has elapsed',
+    'prevents repeated bootstrap churn under sustained traffic',
+    'Exclude stale validators from `total` but retain their last applied height',
+    'expected_total is null when no roster establishes a denominator',
+    '`unknown_count` counts records whose lag cannot be computed',
+    'Roster members absent before their first POST must appear',
+    'unconfigured rosters must not invent absent validators',
+    'Stale takes precedence; an uncomputable lag is unknown, not zero',
+    'Keep expired validators stale in place so their last height remains visible',
+    'remove unrostered stale IDs to bound caller-controlled growth',
+    'retain roster members until a fresh heartbeat overwrites their stale state',
+    'A fresh heartbeat replaces the stale record and restores normal status'
+];
+
 function mockWs(ip){
     let ws = {
         readyState: WebSocket.OPEN,
@@ -40,6 +75,14 @@ function findLongLineCommentBlocks(source){
         else if(runs[runs.length - 1].length) runs.push([]);
         return runs;
     }, [[]]).filter(run => run.length > 3);
+}
+
+function findMissingCommentConstraints(source){
+    const comments = source.split('\n')
+        .filter(line => /^\s*\/\//.test(line))
+        .map(line => line.replace(/^\s*\/\/\s?/, ''))
+        .join(' ');
+    return BINDING_COMMENT_CONSTRAINTS.filter(constraint => !comments.includes(constraint));
 }
 
 let broadcaster, config;
@@ -112,9 +155,10 @@ describe('BlockBroadcaster', function(){
 });
 
 describe('broadcast implementation comments', function(){
-    it('keeps line-comment blocks to three lines or fewer', function(){
+    it('compresses long comment blocks without dropping binding constraints', function(){
         const source = fs.readFileSync(require.resolve('../../../src/server/block_broadcaster/broadcast_and_heartbeats'), 'utf8');
         assert.deepStrictEqual(findLongLineCommentBlocks(source), []);
+        assert.deepStrictEqual(findMissingCommentConstraints(source), []);
     });
 });
 
