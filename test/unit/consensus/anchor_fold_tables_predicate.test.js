@@ -12,6 +12,9 @@
 
 const assert = require('assert');
 const TABLES = require('../../../src/db/tables.js');
+const registry = require('../../../src/consensus/gate_registry.js');
+
+const FOLD_GATE = 'anchor_fold_activation.ANCHOR_FOLD_ACTIVATION';
 
 describe('archive fold tables predicate', function () {
     it('selects archive heads with the fold row predicate', async function () {
@@ -40,7 +43,7 @@ describe('archive fold tables predicate', function () {
         let captured;
         const database = { doQuery: async (sql, args) => { captured = { sql, args }; return []; } };
         await TABLES.findInvalidArchiveHeadRows.call(database, 40, 60, 'mainnet', {});
-        assert.deepStrictEqual(captured.args, [9999999999, 40, 60]);
+        assert.deepStrictEqual(captured.args, [registry.get(FOLD_GATE).mainnet, 40, 60]);
         await assert.rejects(
             TABLES.findInvalidArchiveHeadRows.call(database, 40, 60, null, {}),
             /requires a network/);
