@@ -345,6 +345,13 @@
  *       the indexer checksum rebaseline and leaves the ALTER TABLE body as accounted.
  *       Indexer stays at 24 and decoder stays at 5.
  *
+ * Index-only frontier record (no version bump): the
+ *       2026-12-01-state-tree-nodes-drop-child-indexes migration drops the
+ *       non-unique left_hash and right_hash secondary indexes from
+ *       `state_tree_nodes`. It changes neither replicated columns nor payload
+ *       shape, so an older follower can still store every streamed row. Indexer
+ *       stays at 24 and decoder stays at 5.
+ *
  * MIGRATION_FRONTIER is the machine-readable half of that accounting: `through`
  * is the newest migration DATE whose replicated DDL is folded into the version
  * above. `before` names the earlier files with replicated DDL so a newly added
@@ -353,7 +360,8 @@
  * the tail has to be enumerated too). `hashes` pins the reviewed content of each
  * accounted file. `indexOnly` identifies the accounted files that did not receive
  * a version bump, so the gate also verifies their replicated DDL remains
- * non-unique secondary-index-only.
+ * non-unique secondary-index changes only. `indexDrops` records reviewed drop
+ * evidence that is valid only while the same file's content hash remains pinned.
  * test/unit/schema_version_gate.test.js reads both, walks the sibling migration
  * ledgers, and fails when an unrecorded migration carries DDL against a
  * wire-replicated table of that dbType while the frontier stands still. Pure-DML
@@ -370,7 +378,7 @@ const SCHEMA_VERSION = { indexer: 24, decoder: 5 };
 
 const MIGRATION_FRONTIER = {
     indexer: {
-        through: '2026-11-19',
+        through: '2026-12-01',
         before: [
             '2026-05-30-balances-composite-index.sql',
             '2026-06-03-unique-full-column-index-addresses.sql',
@@ -446,19 +454,27 @@ const MIGRATION_FRONTIER = {
             '2026-11-15-file-multipart-tables.sql',
             '2026-11-16-mappings-actions-address-history-idx.sql',
             '2026-11-16-price-snapshots-pair-status-ts-index.sql',
-            '2026-11-17-file-multipart-uncapped.sql'
-        ],
-        accounted: [
+            '2026-11-17-file-multipart-uncapped.sql',
             '2026-11-19-pending-hub-pushes-widen-payload.sql',
             '2026-11-19-vote-watermark-action-index-idx.sql'
         ],
+        accounted: [
+            '2026-12-01-state-tree-nodes-drop-child-indexes.sql'
+        ],
         hashes: {
-            '2026-11-19-pending-hub-pushes-widen-payload.sql': 'e9aa269d9c32b3d7e78b2b507ad247f8e6881aae5da4481763b3e5354834b026',
-            '2026-11-19-vote-watermark-action-index-idx.sql': 'cf86d73e231ffa9b2e4a58f20d70f5f2e820c8f4d0b4bf0d878dfd623f7b626f'
+            '2026-12-01-state-tree-nodes-drop-child-indexes.sql': 'b3d96fa223c1e30ecb8c853b1c328ac3387d891c7f0e8eaba63620721a37b6c1'
         },
         indexOnly: [
-            '2026-11-19-vote-watermark-action-index-idx.sql'
-        ]
+            '2026-12-01-state-tree-nodes-drop-child-indexes.sql'
+        ],
+        indexDrops: {
+            '2026-12-01-state-tree-nodes-drop-child-indexes.sql': {
+                state_tree_nodes: {
+                    idx_left_hash: 'nonunique',
+                    idx_right_hash: 'nonunique'
+                }
+            }
+        }
     },
     decoder: {
         through: '2026-08-22',

@@ -93,7 +93,78 @@ function ddlTables(sqlText){
     return tables;
 }
 
-function isNonUniqueSecondaryIndex(statement, tables){
+function stripSqlComments(sqlText){
+    return sqlText
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+        .replace(/^\s*--.*$/gm, ' ')
+        .replace(/--[^\n]*/g, ' ');
+}
+
+function recordIndexDefinition(definitions, table, name, kind){
+    table = table.toLowerCase();
+    name = name.toLowerCase();
+    if(!definitions.has(table)) definitions.set(table, new Map());
+    const indexes = definitions.get(table);
+    if(!indexes.has(name)) indexes.set(name, new Set());
+    indexes.get(name).add(kind);
+}
+
+function collectIndexDefinitions(sqlText, definitions){
+    const body = stripSqlComments(sqlText);
+    for(const statement of body.split(';').map(s => s.trim()).filter(Boolean)){
+        const createTable = /\bCREATE\s+(?:TEMPORARY\s+)?TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+`?(\w+)`?/i
+            .exec(statement);
+        if(createTable){
+            const table = createTable[1];
+            if(/\bPRIMARY\s+KEY\b/i.test(statement)){
+                recordIndexDefinition(definitions, table, 'PRIMARY', 'unique');
+            }
+            for(const match of statement.matchAll(/\bUNIQUE\s+(?:KEY|INDEX)\s+`?(\w+)`?/gi)){
+                recordIndexDefinition(definitions, table, match[1], 'unique');
+            }
+            for(const match of statement.matchAll(/\b(?:KEY|INDEX)\s+`?(\w+)`?/gi)){
+                const before = statement.slice(0, match.index);
+                if(/UNIQUE\s*$/i.test(before)) continue;
+                recordIndexDefinition(definitions, table, match[1], 'nonunique');
+            }
+        }
+
+        for(const match of statement.matchAll(/\bCREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?`?(\w+)`?\s+ON\s+`?(\w+)`?/gi)){
+            recordIndexDefinition(definitions, match[3], match[2], match[1] ? 'unique' : 'nonunique');
+        }
+        const alterTable = /\bALTER\s+TABLE\s+`?(\w+)`?/i.exec(statement);
+        if(alterTable){
+            for(const match of statement.matchAll(/\bADD\s+(UNIQUE\s+)?(?:INDEX|KEY)(?:\s+IF\s+NOT\s+EXISTS)?\s+`?(\w+)`?/gi)){
+                recordIndexDefinition(definitions, alterTable[1], match[2],
+                    match[1] ? 'unique' : 'nonunique');
+            }
+        }
+    }
+}
+
+function indexDefinitionsForMigrationDir(dir){
+    const definitions = new Map();
+    const schemaDir = path.basename(dir) === 'migrations' ? path.dirname(dir) : null;
+    for(const scanDir of [schemaDir, dir].filter(Boolean)){
+        if(!fs.existsSync(scanDir)) continue;
+        for(const file of fs.readdirSync(scanDir).filter(f => f.endsWith('.sql')).sort()){
+            collectIndexDefinitions(fs.readFileSync(path.join(scanDir, file), 'utf8'), definitions);
+        }
+    }
+    return definitions;
+}
+
+function isNonUniqueIndexDrop(indexDefinitions, declaredDrops, table, name){
+    table = table.toLowerCase();
+    name = name.toLowerCase();
+    if(name === 'primary') return false;
+    const kinds = indexDefinitions.get(table) && indexDefinitions.get(table).get(name);
+    if(kinds) return kinds.size === 1 && kinds.has('nonunique');
+    return Boolean(declaredDrops && declaredDrops[table]
+        && declaredDrops[table][name] === 'nonunique');
+}
+
+function isNonUniqueSecondaryIndexChange(statement, tables, indexDefinitions, declaredDrops){
     if(tables.length !== 1) return false;
     const table = tables[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const createIndex = new RegExp('^\\s*CREATE\\s+INDEX(?:\\s+IF\\s+NOT\\s+EXISTS)?'
@@ -101,10 +172,17 @@ function isNonUniqueSecondaryIndex(statement, tables){
     const alterTable = new RegExp('^\\s*ALTER\\s+TABLE\\s+`?' + table + '`?\\s+'
         + 'ADD\\s+(?:INDEX|KEY)(?:\\s+IF\\s+NOT\\s+EXISTS)?'
         + '\\s+`?\\w+`?\\s*\\([^;]+\\)\\s*$', 'i');
-    return createIndex.test(statement) || alterTable.test(statement);
+    const dropIndex = new RegExp('^\\s*DROP\\s+INDEX(?:\\s+IF\\s+EXISTS)?'
+        + '\\s+`?(\\w+)`?\\s+ON\\s+`?' + table + '`?\\s*$', 'i').exec(statement);
+    const alterDropIndex = new RegExp('^\\s*ALTER\\s+TABLE\\s+`?' + table + '`?\\s+'
+        + 'DROP\\s+(?:INDEX|KEY)(?:\\s+IF\\s+EXISTS)?\\s+`?(\\w+)`?\\s*$', 'i').exec(statement);
+    if(createIndex.test(statement) || alterTable.test(statement)) return true;
+    const droppedName = dropIndex && dropIndex[1] || alterDropIndex && alterDropIndex[1];
+    return Boolean(droppedName
+        && isNonUniqueIndexDrop(indexDefinitions, declaredDrops, tables[0], droppedName));
 }
 
-function unsafeIndexOnlyTables(sqlText, wire){
+function unsafeIndexOnlyTables(sqlText, wire, indexDefinitions, declaredDrops){
     const body = sqlText
         .replace(/\/\*[\s\S]*?\*\//g, ' ')
         .replace(/^\s*--.*$/gm, ' ')
@@ -112,7 +190,8 @@ function unsafeIndexOnlyTables(sqlText, wire){
     const unsafe = new Set();
     for(const statement of body.split(';').map(s => s.trim()).filter(Boolean)){
         const tables = [...ddlTables(statement)].filter(t => wire.has(t)).sort();
-        if(tables.length && !isNonUniqueSecondaryIndex(statement, tables)){
+        if(tables.length
+            && !isNonUniqueSecondaryIndexChange(statement, tables, indexDefinitions, declaredDrops)){
             for(const table of tables) unsafe.add(table);
         }
     }
@@ -127,17 +206,20 @@ function unsafeIndexOnlyTables(sqlText, wire){
 // relative to the cursor, and guessing safe would hide it.
 function unaccountedReplicatedDdl(dir, frontier, wire){
     const findings = [];
+    const indexDefinitions = indexDefinitionsForMigrationDir(dir);
     for(const file of fs.readdirSync(dir).filter(f => f.endsWith('.sql')).sort()){
         const date = (file.match(/^(\d{4}-\d{2}-\d{2})-/) || [])[1];
         const sqlText = fs.readFileSync(path.join(dir, file), 'utf8');
         if(date && date < frontier.through && (frontier.before || []).includes(file)) continue;
         const isAccounted = date && date === frontier.through && frontier.accounted.includes(file);
         const isIndexOnly = isAccounted && (frontier.indexOnly || []).includes(file);
-        const hashMismatch = isAccounted
-            && (!frontier.hashes || contentHash(sqlText) !== frontier.hashes[file]);
+        const hashMatches = isAccounted && frontier.hashes
+            && contentHash(sqlText) === frontier.hashes[file];
+        const hashMismatch = isAccounted && !hashMatches;
         if(isAccounted && !isIndexOnly && !hashMismatch) continue;
+        const declaredDrops = hashMatches && frontier.indexDrops && frontier.indexDrops[file];
         const hits = isIndexOnly
-            ? unsafeIndexOnlyTables(sqlText, wire)
+            ? unsafeIndexOnlyTables(sqlText, wire, indexDefinitions, declaredDrops)
             : [...ddlTables(sqlText)].filter(t => wire.has(t)).sort();
         if(hits.length || hashMismatch){
             const finding = { file, tables: hits, undated: !date };
@@ -309,6 +391,7 @@ describe('replicated-DDL migrations cannot land without a SCHEMA_VERSION bump @r
         let dir;
         const frontier = {
             through: '2026-09-12',
+            before: ['2026-09-10-index-definitions.sql'],
             accounted: ['2026-09-12-sends-covering-index.sql'],
             indexOnly: ['2026-09-12-sends-covering-index.sql'],
             hashes: {
@@ -322,6 +405,10 @@ describe('replicated-DDL migrations cannot land without a SCHEMA_VERSION bump @r
             fs.writeFileSync(path.join(dir, '2026-09-12-sends-covering-index.sql'), sql);
         }
 
+        function writeDefinitions(sql){
+            fs.writeFileSync(path.join(dir, '2026-09-10-index-definitions.sql'), sql);
+        }
+
         beforeEach(function(){
             dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xchain-sync-migration-gate-'));
         });
@@ -333,6 +420,110 @@ describe('replicated-DDL migrations cannot land without a SCHEMA_VERSION bump @r
         it('does not flag an index-only migration explicitly recorded at an advanced frontier', function(){
             write('ALTER TABLE sends ADD INDEX IF NOT EXISTS sends_covering (action_index, block_index);\n');
             assert.deepStrictEqual(unaccountedReplicatedDdl(dir, frontier, wire), []);
+        });
+
+        it('accepts hash-pinned non-unique drop evidence without schema history', function(){
+            const sql = [
+                'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_left_hash;',
+                'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_right_hash;'
+            ].join('\n') + '\n';
+            write(sql);
+            const dropFrontier = Object.assign({}, frontier, {
+                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
+                indexDrops: {
+                    '2026-09-12-sends-covering-index.sql': {
+                        state_tree_nodes: {
+                            idx_left_hash: 'nonunique',
+                            idx_right_hash: 'nonunique'
+                        }
+                    }
+                }
+            });
+            const dropWire = new Set([...wire, 'state_tree_nodes']);
+            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, dropWire), []);
+        });
+
+        it('flags declared drop evidence when the migration content hash changes', function(){
+            const sql = 'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_left_hash;\n';
+            write(sql);
+            const dropFrontier = Object.assign({}, frontier, {
+                hashes: {
+                    '2026-09-12-sends-covering-index.sql': contentHash(sql + '-- changed\n')
+                },
+                indexDrops: {
+                    '2026-09-12-sends-covering-index.sql': {
+                        state_tree_nodes: { idx_left_hash: 'nonunique' }
+                    }
+                }
+            });
+            const dropWire = new Set([...wire, 'state_tree_nodes']);
+            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, dropWire), [{
+                file: '2026-09-12-sends-covering-index.sql',
+                tables: ['state_tree_nodes'],
+                undated: false,
+                hashMismatch: true
+            }]);
+        });
+
+        it('flags a drop of a known unique key from an index-only migration', function(){
+            writeDefinitions('CREATE TABLE sends (id BIGINT, UNIQUE KEY sends_covering (id));\n');
+            const sql = 'ALTER TABLE sends DROP INDEX IF EXISTS sends_covering;\n';
+            write(sql);
+            const dropFrontier = Object.assign({}, frontier, {
+                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
+                indexDrops: {
+                    '2026-09-12-sends-covering-index.sql': {
+                        sends: { sends_covering: 'nonunique' }
+                    }
+                }
+            });
+            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, wire), [{
+                file: '2026-09-12-sends-covering-index.sql',
+                tables: ['sends'],
+                undated: false
+            }]);
+        });
+
+        it('accepts a drop proven non-unique by current schema or migration files', function(){
+            writeDefinitions('CREATE TABLE sends (id BIGINT, KEY sends_covering (id));\n');
+            const sql = 'ALTER TABLE sends DROP INDEX IF EXISTS sends_covering;\n';
+            write(sql);
+            const dropFrontier = Object.assign({}, frontier, {
+                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) }
+            });
+            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, wire), []);
+        });
+
+        it('flags a PRIMARY KEY drop from an index-only migration', function(){
+            writeDefinitions('CREATE TABLE sends (id BIGINT PRIMARY KEY);\n');
+            const sql = 'ALTER TABLE sends DROP PRIMARY KEY;\n';
+            write(sql);
+            const dropFrontier = Object.assign({}, frontier, {
+                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
+                indexDrops: {
+                    '2026-09-12-sends-covering-index.sql': {
+                        sends: { primary: 'nonunique' }
+                    }
+                }
+            });
+            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, wire), [{
+                file: '2026-09-12-sends-covering-index.sql',
+                tables: ['sends'],
+                undated: false
+            }]);
+        });
+
+        it('flags a drop of an unknown index name from an index-only migration', function(){
+            const sql = 'DROP INDEX IF EXISTS mystery_index ON sends;\n';
+            write(sql);
+            const dropFrontier = Object.assign({}, frontier, {
+                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) }
+            });
+            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, wire), [{
+                file: '2026-09-12-sends-covering-index.sql',
+                tables: ['sends'],
+                undated: false
+            }]);
         });
 
         it('flags payload-affecting DDL substituted into an index-only migration', function(){
@@ -373,7 +564,7 @@ function frontierMessage(dbType, dir, frontier, findings){
         + '\nIf the DDL changes replicated columns or payload shape, bump SCHEMA_VERSION.'
         + dbType + ' in src/schema/version.js with a history entry naming what a follower'
         + ' on the previous version cannot store, move the frontier to the newest'
-        + ' migration date, and land it with the next fleet release. If it adds only'
+        + ' migration date, and land it with the next fleet release. If it changes only'
         + ' non-unique secondary indexes, leave the version unchanged and move the'
         + ' frontier with an index-only accounting comment naming the migration.'
         + ' When moving the frontier, move each previously accounted file with replicated DDL'

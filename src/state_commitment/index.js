@@ -238,8 +238,16 @@ class MemoryNodeStore {
 }
 
 // ---- Persistent SMT engine --------------------------------------------------
+// Values most recently supplied to update are optional proof-read hints. Keep
+// them instance-local and bounded just like the node cache; a missing hint only
+// disables the shortcut and never changes a proof.
+const SMT_LEAF_HINT_MAX = 200000;
+
 class PersistentSMT {
-    constructor(store){ this.store = store; }
+    constructor(store){
+        this.store = store;
+        this._leafHints = new Map();
+    }
 
     // Descend a key's path collecting the 256 siblings (hex, top-down). Returns
     // { siblings, oldLeaf } where oldLeaf is the current value leaf at the key
@@ -300,7 +308,14 @@ class PersistentSMT {
             cur = parent;
         }
         if(pending.length) await this.putBatch(pending);
+        const keyHex = M.toHex(keyBuf);
+        if(this._leafHints.has(keyHex) || this._leafHints.size < SMT_LEAF_HINT_MAX)
+            this._leafHints.set(keyHex, newLeafHexOrNull);
         return cur;
+    }
+
+    leafHint(keyBuf){
+        return this._leafHints.get(M.toHex(keyBuf));
     }
 
     // Build a fresh tree from a full leaf set (key hex -> leaf hex). Used for the
