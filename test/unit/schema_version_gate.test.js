@@ -384,168 +384,165 @@ describe('replicated-DDL migrations cannot land without a SCHEMA_VERSION bump @r
     });
 });
 
-describe('replicated-DDL migrations cannot land without a SCHEMA_VERSION bump @regression', function(){
-
-    describe('the gate detects what it claims to detect', function(){
-
-        let dir;
-        const frontier = {
-            through: '2026-09-12',
-            before: ['2026-09-10-index-definitions.sql'],
-            accounted: ['2026-09-12-sends-covering-index.sql'],
-            indexOnly: ['2026-09-12-sends-covering-index.sql'],
-            hashes: {
-                '2026-09-12-sends-covering-index.sql': contentHash(
-                    'ALTER TABLE sends ADD INDEX IF NOT EXISTS sends_covering (action_index, block_index);\n')
-            }
-        };
-        const wire = new Set(['sends', 'attests']);
-
-        function write(sql){
-            fs.writeFileSync(path.join(dir, '2026-09-12-sends-covering-index.sql'), sql);
+function createIndexOnlyFixture(){
+    let dir;
+    const frontier = {
+        through: '2026-09-12',
+        before: ['2026-09-10-index-definitions.sql'],
+        accounted: ['2026-09-12-sends-covering-index.sql'],
+        indexOnly: ['2026-09-12-sends-covering-index.sql'],
+        hashes: {
+            '2026-09-12-sends-covering-index.sql': contentHash(
+                'ALTER TABLE sends ADD INDEX IF NOT EXISTS sends_covering (action_index, block_index);\n')
         }
-
-        function writeDefinitions(sql){
-            fs.writeFileSync(path.join(dir, '2026-09-10-index-definitions.sql'), sql);
-        }
-
-        beforeEach(function(){
-            dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xchain-sync-migration-gate-'));
-        });
-
-        afterEach(function(){
-            fs.rmSync(dir, { recursive: true, force: true });
-        });
-
-        it('does not flag an index-only migration explicitly recorded at an advanced frontier', function(){
-            write('ALTER TABLE sends ADD INDEX IF NOT EXISTS sends_covering (action_index, block_index);\n');
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, frontier, wire), []);
-        });
-
-        it('accepts hash-pinned non-unique drop evidence without schema history', function(){
-            const sql = [
-                'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_left_hash;',
-                'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_right_hash;'
-            ].join('\n') + '\n';
-            write(sql);
-            const dropFrontier = Object.assign({}, frontier, {
-                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
-                indexDrops: {
-                    '2026-09-12-sends-covering-index.sql': {
-                        state_tree_nodes: {
-                            idx_left_hash: 'nonunique',
-                            idx_right_hash: 'nonunique'
-                        }
-                    }
-                }
-            });
-            const dropWire = new Set([...wire, 'state_tree_nodes']);
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, dropWire), []);
-        });
-
-        it('flags declared drop evidence when the migration content hash changes', function(){
-            const sql = 'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_left_hash;\n';
-            write(sql);
-            const dropFrontier = Object.assign({}, frontier, {
-                hashes: {
-                    '2026-09-12-sends-covering-index.sql': contentHash(sql + '-- changed\n')
-                },
-                indexDrops: {
-                    '2026-09-12-sends-covering-index.sql': {
-                        state_tree_nodes: { idx_left_hash: 'nonunique' }
-                    }
-                }
-            });
-            const dropWire = new Set([...wire, 'state_tree_nodes']);
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, dropWire), [{
-                file: '2026-09-12-sends-covering-index.sql',
-                tables: ['state_tree_nodes'],
-                undated: false,
-                hashMismatch: true
-            }]);
-        });
-
-        it('flags a drop of a known unique key from an index-only migration', function(){
-            writeDefinitions('CREATE TABLE sends (id BIGINT, UNIQUE KEY sends_covering (id));\n');
-            const sql = 'ALTER TABLE sends DROP INDEX IF EXISTS sends_covering;\n';
-            write(sql);
-            const dropFrontier = Object.assign({}, frontier, {
-                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
-                indexDrops: {
-                    '2026-09-12-sends-covering-index.sql': {
-                        sends: { sends_covering: 'nonunique' }
-                    }
-                }
-            });
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, wire), [{
-                file: '2026-09-12-sends-covering-index.sql',
-                tables: ['sends'],
-                undated: false
-            }]);
-        });
-
-        it('accepts a drop proven non-unique by current schema or migration files', function(){
-            writeDefinitions('CREATE TABLE sends (id BIGINT, KEY sends_covering (id));\n');
-            const sql = 'ALTER TABLE sends DROP INDEX IF EXISTS sends_covering;\n';
-            write(sql);
-            const dropFrontier = Object.assign({}, frontier, {
-                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) }
-            });
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, wire), []);
-        });
-
-        it('flags a PRIMARY KEY drop from an index-only migration', function(){
-            writeDefinitions('CREATE TABLE sends (id BIGINT PRIMARY KEY);\n');
-            const sql = 'ALTER TABLE sends DROP PRIMARY KEY;\n';
-            write(sql);
-            const dropFrontier = Object.assign({}, frontier, {
-                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
-                indexDrops: {
-                    '2026-09-12-sends-covering-index.sql': {
-                        sends: { primary: 'nonunique' }
-                    }
-                }
-            });
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, wire), [{
-                file: '2026-09-12-sends-covering-index.sql',
-                tables: ['sends'],
-                undated: false
-            }]);
-        });
-
-        it('flags a drop of an unknown index name from an index-only migration', function(){
-            const sql = 'DROP INDEX IF EXISTS mystery_index ON sends;\n';
-            write(sql);
-            const dropFrontier = Object.assign({}, frontier, {
-                hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) }
-            });
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, dropFrontier, wire), [{
-                file: '2026-09-12-sends-covering-index.sql',
-                tables: ['sends'],
-                undated: false
-            }]);
-        });
-
-        it('flags payload-affecting DDL substituted into an index-only migration', function(){
-            write('ALTER TABLE sends ADD COLUMN payload_shape_changed INT NULL;\n');
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, frontier, wire), [{
-                file: '2026-09-12-sends-covering-index.sql',
-                tables: ['sends'],
-                undated: false,
-                hashMismatch: true
-            }]);
-        });
-
-        it('flags a unique index substituted into an index-only migration', function(){
-            write('CREATE UNIQUE INDEX sends_covering ON sends (action_index, block_index);\n');
-            assert.deepStrictEqual(unaccountedReplicatedDdl(dir, frontier, wire), [{
-                file: '2026-09-12-sends-covering-index.sql',
-                tables: ['sends'],
-                undated: false,
-                hashMismatch: true
-            }]);
-        });
+    };
+    const wire = new Set(['sends', 'attests']);
+    function write(sql){
+        fs.writeFileSync(path.join(dir, '2026-09-12-sends-covering-index.sql'), sql);
+    }
+    function writeDefinitions(sql){
+        fs.writeFileSync(path.join(dir, '2026-09-10-index-definitions.sql'), sql);
+    }
+    beforeEach(function(){
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xchain-sync-migration-gate-'));
     });
+    afterEach(function(){
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    return { dir: () => dir, frontier, wire, write, writeDefinitions };
+}
+
+function registerIndexOnlyBaselineTests(fixture){
+    const { frontier, wire, write } = fixture;
+    it('does not flag an index-only migration explicitly recorded at an advanced frontier', function(){
+        write('ALTER TABLE sends ADD INDEX IF NOT EXISTS sends_covering (action_index, block_index);\n');
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), frontier, wire), []);
+    });
+    it('accepts hash-pinned non-unique drop evidence without schema history', function(){
+        const sql = [
+            'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_left_hash;',
+            'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_right_hash;'
+        ].join('\n') + '\n';
+        write(sql);
+        const dropFrontier = Object.assign({}, frontier, {
+            hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
+            indexDrops: {
+                '2026-09-12-sends-covering-index.sql': {
+                    state_tree_nodes: { idx_left_hash: 'nonunique', idx_right_hash: 'nonunique' }
+                }
+            }
+        });
+        const dropWire = new Set([...wire, 'state_tree_nodes']);
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), dropFrontier, dropWire), []);
+    });
+}
+
+function registerIndexOnlyHashTests(fixture){
+    const { frontier, wire, write, writeDefinitions } = fixture;
+    it('flags declared drop evidence when the migration content hash changes', function(){
+        const sql = 'ALTER TABLE state_tree_nodes DROP INDEX IF EXISTS idx_left_hash;\n';
+        write(sql);
+        const dropFrontier = Object.assign({}, frontier, {
+            hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql + '-- changed\n') },
+            indexDrops: {
+                '2026-09-12-sends-covering-index.sql': {
+                    state_tree_nodes: { idx_left_hash: 'nonunique' }
+                }
+            }
+        });
+        const dropWire = new Set([...wire, 'state_tree_nodes']);
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), dropFrontier, dropWire), [{
+            file: '2026-09-12-sends-covering-index.sql',
+            tables: ['state_tree_nodes'],
+            undated: false,
+            hashMismatch: true
+        }]);
+    });
+    it('flags a drop of a known unique key from an index-only migration', function(){
+        writeDefinitions('CREATE TABLE sends (id BIGINT, UNIQUE KEY sends_covering (id));\n');
+        const sql = 'ALTER TABLE sends DROP INDEX IF EXISTS sends_covering;\n';
+        write(sql);
+        const dropFrontier = Object.assign({}, frontier, {
+            hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
+            indexDrops: {
+                '2026-09-12-sends-covering-index.sql': { sends: { sends_covering: 'nonunique' } }
+            }
+        });
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), dropFrontier, wire), [{
+            file: '2026-09-12-sends-covering-index.sql', tables: ['sends'], undated: false
+        }]);
+    });
+}
+
+function registerIndexDefinitionTests(fixture){
+    const { frontier, wire, write, writeDefinitions } = fixture;
+    it('accepts a drop proven non-unique by current schema or migration files', function(){
+        writeDefinitions('CREATE TABLE sends (id BIGINT, KEY sends_covering (id));\n');
+        const sql = 'ALTER TABLE sends DROP INDEX IF EXISTS sends_covering;\n';
+        write(sql);
+        const dropFrontier = Object.assign({}, frontier, {
+            hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) }
+        });
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), dropFrontier, wire), []);
+    });
+    it('flags a PRIMARY KEY drop from an index-only migration', function(){
+        writeDefinitions('CREATE TABLE sends (id BIGINT PRIMARY KEY);\n');
+        const sql = 'ALTER TABLE sends DROP PRIMARY KEY;\n';
+        write(sql);
+        const dropFrontier = Object.assign({}, frontier, {
+            hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) },
+            indexDrops: {
+                '2026-09-12-sends-covering-index.sql': { sends: { primary: 'nonunique' } }
+            }
+        });
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), dropFrontier, wire), [{
+            file: '2026-09-12-sends-covering-index.sql', tables: ['sends'], undated: false
+        }]);
+    });
+}
+
+function registerUnsafeIndexTests(fixture){
+    const { frontier, wire, write } = fixture;
+    it('flags a drop of an unknown index name from an index-only migration', function(){
+        const sql = 'DROP INDEX IF EXISTS mystery_index ON sends;\n';
+        write(sql);
+        const dropFrontier = Object.assign({}, frontier, {
+            hashes: { '2026-09-12-sends-covering-index.sql': contentHash(sql) }
+        });
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), dropFrontier, wire), [{
+            file: '2026-09-12-sends-covering-index.sql', tables: ['sends'], undated: false
+        }]);
+    });
+    it('flags payload-affecting DDL substituted into an index-only migration', function(){
+        write('ALTER TABLE sends ADD COLUMN payload_shape_changed INT NULL;\n');
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), frontier, wire), [{
+            file: '2026-09-12-sends-covering-index.sql',
+            tables: ['sends'],
+            undated: false,
+            hashMismatch: true
+        }]);
+    });
+    it('flags a unique index substituted into an index-only migration', function(){
+        write('CREATE UNIQUE INDEX sends_covering ON sends (action_index, block_index);\n');
+        assert.deepStrictEqual(unaccountedReplicatedDdl(fixture.dir(), frontier, wire), [{
+            file: '2026-09-12-sends-covering-index.sql',
+            tables: ['sends'],
+            undated: false,
+            hashMismatch: true
+        }]);
+    });
+}
+
+function defineIndexOnlyDetectionSuite(){
+    const fixture = createIndexOnlyFixture();
+    registerIndexOnlyBaselineTests(fixture);
+    registerIndexOnlyHashTests(fixture);
+    registerIndexDefinitionTests(fixture);
+    registerUnsafeIndexTests(fixture);
+}
+
+describe('replicated-DDL migrations cannot land without a SCHEMA_VERSION bump @regression', function(){
+    describe('the gate detects what it claims to detect', defineIndexOnlyDetectionSuite);
 });
 
 // The failure text for a set of findings. A back-dated file and an edited accounted
