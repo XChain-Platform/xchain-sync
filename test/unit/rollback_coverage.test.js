@@ -1422,7 +1422,7 @@ describe('Rollback coverage guard @regression', function(){
             { name: 'poll finalization flip',    re: /FROM polls WHERE resolved_block BETWEEN \? AND \? ORDER BY action_index ASC/ },
             // Token-supply refresh (flag-day gated, F-1 closure): same
             // ledger-touched-tick selection shape as the forward tokens class.
-            { name: 'token supply refresh',      re: /SELECT tk\.tick AS tick, t\.supply AS supply FROM tokens t/ },
+            { name: 'token supply refresh',      re: /SELECT tk\.tick AS tick, t\.supply AS supply FROM \( [\s\S]*?\) u JOIN tokens t ON \(t\.tick_id = u\.tick_id\)/ },
         ];
         for(const p of PREDICATES){
             assert.ok(p.re.test(src), `state_hash.js is missing the ${p.name} selection; its hash would not cover that replicated mutation class`);
