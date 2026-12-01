@@ -17,9 +17,7 @@ CREATE TABLE state_tree_nodes (
     node_hash   CHAR(64) NOT NULL,                        -- hex SHA-256, content address (the COW key)
     left_hash   CHAR(64) NOT NULL,                        -- the two child hashes (a child may be an EMPTY constant)
     right_hash  CHAR(64) NOT NULL,
-    UNIQUE KEY uq_node_hash (node_hash),
-    KEY idx_left_hash  (left_hash),                        -- no sync query reads it; kept identical to the indexer schema
-    KEY idx_right_hash (right_hash)
+    UNIQUE KEY uq_node_hash (node_hash)
     -- Content-addressed, copy-on-write SMT node store for the light-client state
     -- commitment (SPV spec §4.1/§4.3). Holds INTERNAL nodes only (depth 0..255);
     -- a value leaf (depth 256) is never its own row, it lives as a child hash of
