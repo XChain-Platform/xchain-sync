@@ -406,6 +406,12 @@
     "17946dcd3345474c": [
       "state_hash index-map class (id-determinism P4) - follower twin @regression armed: a divergent id->address pair changes state_hash (follower would HALT)"
     ],
+    "17cd65b985544f4c": [
+      "state_checkpoints reads over a table mirroring every chain @integration a chain with no rows on that network reads empty rather than another chain",
+      "state_checkpoints reads over a table mirroring every chain @integration findCheckpointsInRange returns one LTC testnet row per height, keeping the LTC row where BTC shares the height",
+      "state_checkpoints reads over a table mirroring every chain @integration getCheckpointAtHeight returns the LTC row at a height another chain also checkpointed",
+      "state_checkpoints reads over a table mirroring every chain @integration getLatestCheckpoint returns the LTC testnet newest row, not the higher DOGE one"
+    ],
     "17cfe24244b89e9a": [
       "consensus-primitive conformance: activation predicate vectors @regression every group this repo runs is a non-empty list",
       "consensus-primitive conformance: byte-identity to canonical source @regression equivocation_header.js is byte-identical to xchain-documentation/protocol/reference-impl",
@@ -490,6 +496,25 @@
       "ServerPoller retroactive rewind fields @regression withRetroactive adds a copied retroactive field without mutating the event",
       "ServerPoller retroactive rewind fields @regression withRetroactive returns the original event for null retroactive data"
     ],
+    "1dc85ba5837c0fa0": [
+      "Integration: armed source handshake (server-tier rollout rehearsal) REST: a client carrying the upstream key reads a snapshot from an armed source",
+      "Integration: armed source handshake (server-tier rollout rehearsal) REST: the inbound guard key is NOT accepted upstream, so the two are truly separate",
+      "Integration: armed source handshake (server-tier rollout rehearsal) REST: the same read WITHOUT the upstream key is refused, which is the rollout order",
+      "Integration: armed source handshake (server-tier rollout rehearsal) WS: the upgrade is refused without it, so streaming sync stops too, not just bootstrap",
+      "Integration: armed source handshake (server-tier rollout rehearsal) WS: the upgrade succeeds only when the client carries the upstream key",
+      "Security: /halt/clear and the WebSocket upgrade guard, against the REAL api.js POST /halt/clear/:dbType/:chain/:network 401s on the wrong key once a key IS configured",
+      "Security: /halt/clear and the WebSocket upgrade guard, against the REAL api.js POST /halt/clear/:dbType/:chain/:network 401s when no SYNC_API_KEY is configured at all, even carrying a header",
+      "Security: /halt/clear and the WebSocket upgrade guard, against the REAL api.js POST /halt/clear/:dbType/:chain/:network 403s in server mode even carrying the correct key: halt-clear applies to client mode only",
+      "Security: /halt/clear and the WebSocket upgrade guard, against the REAL api.js WebSocket upgrade guard (server.on('upgrade', ...)) 401s a keyless upgrade once a key IS configured",
+      "Security: /halt/clear and the WebSocket upgrade guard, against the REAL api.js WebSocket upgrade guard (server.on('upgrade', ...)) 401s an upgrade carrying the wrong key",
+      "Security: /halt/clear and the WebSocket upgrade guard, against the REAL api.js WebSocket upgrade guard (server.on('upgrade', ...)) does not reject a correctly-keyed upgrade: it reaches wss.handleUpgrade instead",
+      "Unit: state_checkpoints reads (SQL shape, limit, empty result) findCheckpointsInRange bounds block_index to [from, to], keeps only the max checkpoint_seq per height, and passes the caller limit through",
+      "Unit: state_checkpoints reads (SQL shape, limit, empty result) findCheckpointsInRange returns an empty array when nothing falls in range",
+      "Unit: state_checkpoints reads (SQL shape, limit, empty result) getCheckpointAtHeight filters on the exact height and takes the newest checkpoint_seq there",
+      "Unit: state_checkpoints reads (SQL shape, limit, empty result) getCheckpointAtHeight returns an empty array when no checkpoint exists at that height",
+      "Unit: state_checkpoints reads (SQL shape, limit, empty result) getLatestCheckpoint returns an empty array when the table has no rows",
+      "Unit: state_checkpoints reads (SQL shape, limit, empty result) getLatestCheckpoint takes the newest row overall: DESC by block_index then checkpoint_seq, capped at one"
+    ],
     "1dc91ecf36f00157": [
       "ServerPoller decoder payload ships dispenser-interned address ids @regression adds the dispenser address and oracle ids to index_addresses",
       "ServerPoller decoder payload ships dispenser-interned address ids @regression fails the block on a transient dispensers read error so it is retried",
@@ -503,6 +528,11 @@
       "replica secondary-index ensure list sanity: the gate actually parses entries (it cannot pass vacuously)",
       "replica secondary-index ensure list: anchor_actions and state_checkpoints carries the anchor_actions block_index_doge and state_checkpoints block_index indexes",
       "replica secondary-index ensure list: credits and debits carries the address-tick-amount indexes used by getNetBalance"
+    ],
+    "1e0ca4c243605c9c": [
+      "Integration: ServerPoller poll detects and processes new blocks",
+      "Integration: ServerPoller poll initializes lastPolledBlock on first poll",
+      "Integration: ServerPoller poll returns early when no blocks in DB"
     ],
     "1e2917ef8e99fd7f": [
       "contract_state_root: arming boundary and reorg @regression a reorg back below the armed height recommits EMPTY and restores the exact v1 state_root",
@@ -664,6 +694,12 @@
       "Boundary: Config Parsing NaN inputs default gracefully SYNC_API_PORT=abc defaults to 3006",
       "Boundary: Config Parsing NaN inputs default gracefully WS_MAX_PER_IP=xyz defaults to 100"
     ],
+    "20ed0b54513008c0": [
+      "Integration: SPV sub-tree shadow columns, cross-twin replication timing leaves both shadow maps exactly as it found them",
+      "Integration: SPV sub-tree shadow columns, cross-twin replication timing the block payload carries both sub-tree tables, which is the whole timing premise",
+      "Integration: SPV sub-tree shadow columns, cross-twin replication timing the follower computes both shadow values from rows that arrived in the same block",
+      "Integration: SPV sub-tree shadow columns, cross-twin replication timing withholding the journal rows changes the escrow shadow, so a replication lag is detectable"
+    ],
     "2224c2860e4561c9": [
       "API security error response sanitization API error responses should use generic message pattern",
       "API security error response sanitization Internal server error message does not vary by exception type",
@@ -822,6 +858,14 @@
       "ClientSync: handleEvent lastKnownServerBlock branches does not update lastKnownServerBlock on block event when incoming <= current",
       "ClientSync: handleEvent lastKnownServerBlock branches does not update lastKnownServerBlock on status event when incoming <= current"
     ],
+    "2c414fbb86440ec6": [
+      "Integration: WebSocket Broadcasting initial status on connect sends status message when status data exists",
+      "Integration: WebSocket Broadcasting invalid subscribe path destroys socket for unrecognized path",
+      "Integration: WebSocket Broadcasting multiple chains only delivers events to matching chain subscribers",
+      "Integration: WebSocket Broadcasting per-IP connection limit closes connection when limit exceeded",
+      "Integration: WebSocket Broadcasting subscribe and receive block receives block event after new block is polled",
+      "Integration: WebSocket Broadcasting subscribe and receive block receives reorg event"
+    ],
     "2ce45a5645bdc06d": [
       "ClientSync: connectWebSocket connectWebSocket refuses an evicted source at the choke point @regression",
       "ClientSync: connectWebSocket eviction cancels a reconnect timer that was already pending @regression"
@@ -973,6 +1017,14 @@
       "RollbackGuard state serialization round-trips reset state",
       "RollbackGuard state serialization stays reset when restored state is malformed"
     ],
+    "350a60ae36012e8e": [
+      "Smoke: Client Mode ClientApplier applies a block without error",
+      "Smoke: Client Mode full bootstrap populates replica",
+      "Smoke: Client Mode replica DB connection succeeds",
+      "Smoke: Client Mode replica has indexer tables",
+      "Smoke: Client Mode snapshot is downloadable and parseable",
+      "Smoke: Client Mode sync_meta table exists in replica"
+    ],
     "351d51a143134679": [
       "ClientSync: a dissent after the quorum applied the block is struck @regression evicts a source that dissents late on SOURCE_EVICT_THRESHOLD blocks",
       "ClientSync: a dissent after the quorum applied the block is struck @regression holds no catch-up gate under strict confirmation for a refuted late dissent",
@@ -1072,6 +1124,9 @@
       "HubClient hub-vs-bundle consensus-hash cross-check says nothing when every served hash matches the bundle",
       "HubClient hub-vs-bundle consensus-hash cross-check says nothing when the hub predates the field"
     ],
+    "37bc72a0a6979a91": [
+      "Integration: contract_emissions reorg-safe streaming (emissions fix) @regression getEmissionRowsForBlock includes NULL-action_index (SLASH) emissions the action-scoped path drops"
+    ],
     "381878cc2ac2db94": [
       "db shared assertValidIdentifier accepts a 64-character identifier",
       "db shared assertValidIdentifier accepts a plain identifier",
@@ -1130,6 +1185,13 @@
       "ClientSync: incrementalCatchUp coalescing does not re-run after a strict reorg becomes pending @regression",
       "ClientSync: incrementalCatchUp coalescing does not re-run after strict confirmation becomes pending @regression",
       "ClientSync: incrementalCatchUp coalescing does not re-run after the first pass halts a decoder @regression"
+    ],
+    "3c190d07814f2bdb": [
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/root/latest returns 400 for decoder dbType",
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/root/latest returns 403 in client mode",
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/root/latest returns 404 for unknown chain/network",
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/root/latest returns latest Merkle root after an epoch is committed",
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/root/latest returns null epoch and merkle_root when log is empty"
     ],
     "3c4cdf0461e9d830": [
       "hub consensus hash mismatch HTTP health reporting publishes a confirmed match without degrading health",
@@ -1559,6 +1621,14 @@
       "ClientSync: multi-source Byzantine quorum @regression no-source-quorum halt log-only mode (HALT_ON_DIVERGENCE=false) refuses to apply but does not halt",
       "ClientSync: multi-source Byzantine quorum @regression strike sliding window prunes strikes older than SOURCE_STRIKE_WINDOW so stale strikes do not evict"
     ],
+    "4d60233a4d0d52f7": [
+      "Integration: REST API GET /status returns null values when no blocks",
+      "Integration: REST API GET /status returns status for all chains"
+    ],
+    "4e3b2b369cf376be": [
+      "Integration: ServerPoller buildBlockPayload action-scoped probe emits a byte-identical payload on a block that has rows",
+      "Integration: ServerPoller buildBlockPayload action-scoped probe emits a byte-identical payload on a block with no action-scoped rows"
+    ],
     "4e45f5ed65b45366": [
       "touched-key filter twins @regression the comparison fails when one side gains an extra clause",
       "touched-key filter twins @regression the follower balances_root consumer keeps the pairs indexer ledgerKeysForBlock keeps",
@@ -1678,11 +1748,18 @@
       "ClientSync: misc branch coverage verifyRecompute: returns null for decoder dbType",
       "ClientSync: misc branch coverage verifyTableCounts: treats NaN local count as 0"
     ],
+    "5229b20ad602f73b": [
+      "Integration: token supply recompute is idempotent: a second recompute leaves every supply unchanged",
+      "Integration: token supply recompute recomputes each token supply byte-identically to (credits - debits) + escrows"
+    ],
     "522b2fa5a37d5453": [
       "Boundary: Circuit Breaker transaction connection bypass returns transactionConnection when set (bypasses pool)"
     ],
     "523d3b0919737f2d": [
       "Boundary: WebSocket Limits per-IP limit = 1 accepts first, rejects second"
+    ],
+    "52c69be5fa7605f0": [
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/roots returns paginated transparency log"
     ],
     "52fd8b56df0fa3ee": [
       "HubClient parseEndpoints defaults host/port/proto when nothing is configured",
@@ -1788,6 +1865,9 @@
       "Boundary: Rollback Scope rollback at non-existent block: still runs block deletes",
       "Boundary: Rollback Scope rollback with no actions at block: skips action-scoped deletes",
       "Boundary: Rollback Scope transaction rolls back on error"
+    ],
+    "583e44f81238b4c9": [
+      "Integration: scoped balance rebuilds balances a scoped rebuild leaves the table exactly as a full rebuild would"
     ],
     "5912fee72a209060": [
       "Chaos: Network Partition CE-NET-01: Full WebSocket Partition baseline: client is synced to block 20 before partition",
@@ -1899,6 +1979,12 @@
       "ClientSync runIncrementalCatchUp schema self-heal re-checks a halt raised by the under-lock tip read @regression",
       "ClientSync runIncrementalCatchUp schema self-heal re-checks a mid-download halt before applying the snapshot @regression",
       "ClientSync runIncrementalCatchUp schema self-heal re-checks a mid-download strict hold before applying the snapshot @regression"
+    ],
+    "5b17637c84d5cb70": [
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/proof/:block_index returns 400 for decoder dbType",
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/proof/:block_index returns 403 in client mode",
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/proof/:block_index returns 404 for unknown chain/network",
+      "Integration: REST API GET /transparency/:dbType/:chain/:network/proof/:block_index returns Merkle inclusion proof for a committed block"
     ],
     "5b64e272d2e1eaa5": [
       "SnapshotBuilder sync_meta tail parity builds synthetic rows with the same local-column shape as SELECT star",
@@ -2082,6 +2168,10 @@
       "HubClient ping returns falsy when result is null",
       "HubClient ping returns true on successful response",
       "HubClient ping sends correct JSON-RPC payload"
+    ],
+    "68f10a273308ebbe": [
+      "Integration: REST API Proxy-trust rate-limit wiring collapses every caller onto the socket address when TRUST_PROXY is off",
+      "Integration: REST API Proxy-trust rate-limit wiring gives independent snapshot buckets to distinct forwarded clients when TRUST_PROXY is on"
     ],
     "6925983b3b5895de": [
       "ClientSync: oversized catch-up fallback routes by truncation full-history replica: size error still routes to bootstrapFromSnapshot (unchanged) @regression",
@@ -2333,6 +2423,14 @@
       "Tier 2 - ClientRollback @tier2 rollback transaction is always committed or rolled back, never leaked",
       "Tier 2 - ClientRollback @tier2 rollback when firstActionIndex is null, action-scoped DELETEs use no action_index filter"
     ],
+    "77ab7c8a3e19692d": [
+      "Integration: Client Bootstrap full bootstrap from snapshot preserves exact data values (no type coercion)",
+      "Integration: Client Bootstrap full bootstrap from snapshot replicates all block data to replica",
+      "Integration: Client Bootstrap full bootstrap from snapshot replicates index tables correctly",
+      "Integration: Client Bootstrap incremental catch-up applies only new blocks",
+      "Integration: Client Bootstrap startup catch-up (start) resumes a pre-populated replica without re-inserting applied rows",
+      "Integration: Client Bootstrap tampered full bootstrap refuses one altered snapshot row and applies the two-source majority"
+    ],
     "77ff4d10a1bed2d7": [
       "ClientSync: a halt write that fails is retried until durable @regression a clear abandons the pending write, so it cannot bring the halt back",
       "ClientSync: a halt write that fails is retried until durable @regression retries on a timer and reports durable once the write lands",
@@ -2457,6 +2555,11 @@
       "stateCommitment.reportOrphanStats (sync twin) @regression @tier2 returns all-zero for an empty store",
       "stateCommitment.reportOrphanStats (sync twin) @regression @tier2 stops the walk at maxNodes and flags the truncated figure as an estimate"
     ],
+    "7d5a443952add2f9": [
+      "Integration: ServerPoller buildBlockPayload includes index_addresses referenced by transactions",
+      "Integration: ServerPoller buildBlockPayload includes index_transactions referenced by block",
+      "Integration: ServerPoller buildBlockPayload returns null for non-existent block"
+    ],
     "7d5ddbca5b79a131": [
       "streamTableRowsById max_block is strict applies the cut for 0 and 470",
       "streamTableRowsById max_block is strict rejects max_block \" 5\" with 400 and runs no SQL",
@@ -2478,6 +2581,10 @@
       "ClientSync WebSocket lifecycle integrity @regression does not re-add an evicted source when its closing socket errors",
       "ClientSync WebSocket lifecycle integrity @regression does not re-add an evicted source when its own close event arrives",
       "ClientSync WebSocket lifecycle integrity @regression reconnect recovery uses the committed tip rather than the verified marker"
+    ],
+    "7e0925801ccae7f1": [
+      "Integration: REST API GET /snapshot/:dbType/:chain/:network returns 404 when no blocks",
+      "Integration: REST API GET /snapshot/:dbType/:chain/:network returns gzip-compressed full snapshot"
     ],
     "7e7da713c509ab55": [
       "E2E: Full Lifecycle 1.1 Cold bootstrap from snapshot bootstraps replica from server snapshot with correct data",
@@ -2616,6 +2723,9 @@
     "82ad4278d662f2a2": [
       "contract_state_root: arming boundary and reorg @regression a snapshot bootstrap at an armed height agrees with a from-genesis node",
       "contract_state_root: arming boundary and reorg @regression an orphaned write reverts without any rollback-repair pass"
+    ],
+    "82de2fae4693c94d": [
+      "Integration: the applier can write every table it replicates accepts a schema-shaped row for every replicated table, with no applier-class error"
     ],
     "82e6b16c166eff8b": [
       "ClientSync catch-up after a reorg rollback reconciles on the next catch-up cycle off the periodic cadence",
@@ -3061,6 +3171,10 @@
       "ClientSync startup lifecycle integrity @regression treats only a missing blocks table as an empty replica",
       "ClientSync startup lifecycle integrity @regression turns a malformed retry result into a clearable unreadable-copy hold"
     ],
+    "8ea1c406c845cec1": [
+      "Integration: TestDatabase.getBlockScopedRows reads the lifecycle key scopes a close_block-keyed table (rollcalls) by close_block, not block_index",
+      "Integration: TestDatabase.getBlockScopedRows reads the lifecycle key still scopes an ordinary block_index-keyed table (transactions) by block_index"
+    ],
     "8ea565bba684d9a4": [
       "sync: stake-weight ordering collation gate a chain below its collation height emits no COLLATE",
       "sync: stake-weight ordering collation gate a null coin/network stays inert, as it does for the source cap",
@@ -3072,6 +3186,10 @@
       "sync: stake-weight ordering collation gate mainnet is armed at genesis and pins utf8_bin on the follower too",
       "sync: stake-weight ordering collation gate regtest is armed and pins utf8_bin at every ordering site",
       "sync: stake-weight ordering collation gate the gate map is armed at genesis on mainnet and at the v0.21.3 heights on testnet"
+    ],
+    "8f25bc9eed65018d": [
+      "Integration: REST API GET /snapshot/:dbType/:chain/:network/since/:blockHeight returns 400 for invalid blockHeight",
+      "Integration: REST API GET /snapshot/:dbType/:chain/:network/since/:blockHeight returns incremental snapshot"
     ],
     "9054c061e75be38d": [
       "updatedRows.collectUpdatedRows errno-less errors @regression keeps inline errno checks out of updated-rows collectors",
@@ -3205,6 +3323,17 @@
       "ClientSync handleReorg resets lastAppliedBlock to block_index - 1",
       "ClientSync handleReorg sets lastHashes to null when rolling back to block 0"
     ],
+    "971aa02f9a73a797": [
+      "Integration: TransparencyLog getPage includes logged_at timestamp",
+      "Integration: TransparencyLog getPage paginates correctly with offset",
+      "Integration: TransparencyLog getPage returns empty results for page beyond data",
+      "Integration: TransparencyLog getPage returns paginated results with correct total",
+      "Integration: TransparencyLog getPage returns results ordered by block_index DESC",
+      "Integration: TransparencyLog recordBlock ignores duplicate block_index (INSERT IGNORE)",
+      "Integration: TransparencyLog recordBlock inserts a row into sync_meta",
+      "Integration: TransparencyLog recordBlock records multiple blocks",
+      "Integration: TransparencyLog rollback cleanup preserves entries before rollback point after manual delete"
+    ],
     "9720670ea76e54f9": [
       "ServerPoller ledger-neutral reorg identity: net-forward @regression fires a net-forward reorg when only the actions hash changed",
       "ServerPoller ledger-neutral reorg identity: net-forward @regression fires a net-forward reorg when only the contract hash changed",
@@ -3280,6 +3409,10 @@
     "99a2230528ac9531": [
       "ClientSync: the past-tip quorum warning names the regime that decided it @regression keeps the signature count against the count quorum below the stake-weighted flag day",
       "ClientSync: the past-tip quorum warning names the regime that decided it @regression reports a stake shortfall without the count-regime quorum figure"
+    ],
+    "9a36127e4c977001": [
+      "Integration: ServerPoller buildBlockPayload action-scoped probe agrees with the real fetch on which tables are empty",
+      "Integration: ServerPoller buildBlockPayload action-scoped probe cuts the per-table round-trips to the tables that actually have rows"
     ],
     "9a91daca806b15ff": [
       "ClientSync.reconcileDispensers (schema-gap heal) leaves the schema alone on a non-schema replace fault and on a schema_version mismatch",
@@ -3496,6 +3629,9 @@
       "BlockBroadcaster broadcastStatus does nothing when no status data",
       "BlockBroadcaster broadcastStatus sends status to all subscribers"
     ],
+    "a4a02f01f102a7f7": [
+      "Integration: incremental snapshot client abort mid-table rolls back the read view and frees the slot when the reader leaves mid-table"
+    ],
     "a4f6aa69e33278ea": [
       "ClientRollback tokens.bridged re-derive @regression clears bridged on tokens with no surviving valid v3 lock after the xbridges delete",
       "ClientRollback tokens.bridged re-derive @regression does not run when the range holds no actions",
@@ -3588,6 +3724,9 @@
       "HubClient credential tier names the cause once when the hub redacts anyway, not once per poll",
       "HubClient credential tier says nothing when the hub served the credentials",
       "HubClient credential tier sends HUB_CONFIG_SECRETS_API_KEY when the hub splits the credential tier"
+    ],
+    "aa7784c72b063358": [
+      "Integration: scoped balance rebuilds balances ClientApplier.applyBlock drives the scoped rebuild end-to-end"
     ],
     "aa9ac5216302721b": [
       "ClientRollback dangling index-reference sweep bound bounds the pubkeys and markets sweeps by the surviving lookup MAX(id) @regression",
@@ -3839,6 +3978,11 @@
       "replicated-DDL migrations cannot land without a SCHEMA_VERSION bump @regression the sibling migration ledgers are level with SCHEMA_VERSION decoder: every replicated-DDL migration is covered by the frontier",
       "replicated-DDL migrations cannot land without a SCHEMA_VERSION bump @regression the sibling migration ledgers are level with SCHEMA_VERSION indexer: every replicated-DDL migration is covered by the frontier"
     ],
+    "b270a2265a5c716a": [
+      "Integration: binary column replication (F2) full snapshot round-trips a blob byte-for-byte",
+      "Integration: binary column replication (F2) live block broadcast round-trips a blob byte-for-byte",
+      "Integration: binary column replication (F2) source stores true binary (sanity check: seed not corrupted by the helper)"
+    ],
     "b2abd7d66eac518f": [
       "ClientSync.oraclePublishSetAt gates on the coin ticker, not the full name @regression passes the BTC ticker as the coin argument",
       "ClientSync.oraclePublishSetAt gates on the coin ticker, not the full name @regression selects the source-capped set on BTC testnet, where the cap is active from genesis",
@@ -3859,6 +4003,12 @@
       "ClientRollback rollbackDecoder routes a decoder DB through rollbackDecoder",
       "ClientRollback rollbackDecoder skips tx-scoped deletes when no transactions are in range",
       "ClientRollback rollbackDecoder swallows a missing tx-scoped table error (schema gap) and still completes"
+    ],
+    "b30837ef82c83a69": [
+      "Integration: unsigned BIGINT replication on real MariaDB keeps every unsafe digit through JSON and ClientApplier.insertRows",
+      "Integration: unsigned BIGINT replication on real MariaDB reads unsafe source expirations exactly while preserving safe integers as numbers",
+      "Integration: unsigned BIGINT replication on real MariaDB stores and reads the exact values on the replica",
+      "Integration: unsigned BIGINT replication on real MariaDB uses bigIntAsNumber with the exact BIGINT type cast on both pools"
     ],
     "b315a3a62a3a38ed": [
       "ClientSync.verifyRecompute passes the coin ticker to the collation gate @regression keeps the legacy folding collation one block below the activation height",
@@ -4112,6 +4262,9 @@
       "armed map v2: manifest completeness over src/ the shim keys equal the independent expected-key census",
       "armed map v2: manifest completeness over src/ the shim scan finds all sixteen shim and carrier files and all 43 rows"
     ],
+    "be9bdba4e50a9357": [
+      "Integration: Full Lifecycle bootstrap \u2192 live sync \u2192 reorg \u2192 recovery completes full lifecycle correctly"
+    ],
     "bec5d0f50c1e7e62": [
       "ClientRollback price_snapshots purge @regression bounded chunks purges a table larger than one chunk in statements of at most the chunk size",
       "ClientRollback price_snapshots purge @regression bounded chunks stops after one statement when the first chunk comes back short",
@@ -4159,6 +4312,12 @@
       "ClientRollback balance-rebuild error handling refolds token metadata before recomputing supplies",
       "ClientRollback balance-rebuild error handling rethrows a non-1146 error from rebuildBalances",
       "ClientRollback balance-rebuild error handling rethrows a non-1146 error from recomputeTokenSupplies"
+    ],
+    "c11384b71eadaffd": [
+      "Integration: ServerPoller buildBlockPayload builds payload with correct structure from real DB",
+      "Integration: ServerPoller buildBlockPayload includes action-scoped rows (credits)",
+      "Integration: ServerPoller buildBlockPayload includes block-scoped table rows",
+      "Integration: ServerPoller buildBlockPayload includes transactions"
     ],
     "c13223e0d5bd4ac6": [
       "vendored checkpoint canonical vectors carries named expected or throwing cases",
@@ -4334,6 +4493,15 @@
       "Boundary: Transparency Log Pagination limit parameter limit=999999: clamped to 1000",
       "Boundary: Transparency Log Pagination limit parameter limit=undefined: defaults to 100"
     ],
+    "c99af0a2bafdfce4": [
+      "Integration: REST API GET /status/:dbType/:chain/:network returns 404 for unknown chain",
+      "Integration: REST API GET /status/:dbType/:chain/:network returns status for specific chain"
+    ],
+    "c99ff09c7317dddf": [
+      "Integration: index-map parity over HTTP (e2e) divergence: equal-count swapped identity fires advisory mismatch, no halt",
+      "Integration: index-map parity over HTTP (e2e) faithful replica: /status checksum matches, no mismatch, no counter",
+      "Integration: index-map parity over HTTP (e2e) recovery: faithful again raises no new mismatch (counter steady)"
+    ],
     "ca3ce40121d57267": [
       "BlockBroadcaster send clears the backpressure stall window when the buffer drains (item 5410)",
       "BlockBroadcaster send closes ws when the send buffer exceeds the byte ceiling (item 5410)",
@@ -4419,10 +4587,31 @@
       "observability/patchConsole resolves printf format strings and keeps an Error stack, via util.format",
       "observability/patchConsole routes console.* through the shim, mapping log to info"
     ],
+    "cad1d26d53c24f5a": [
+      "read-snapshot connection isolation (#3732) @integration a held read snapshot survives a concurrent writer transaction",
+      "read-snapshot connection isolation (#3732) @integration two concurrent read snapshots use independent connections"
+    ],
+    "cb049522f4020b7d": [
+      "Integration: ClientRollback balance recalculation excludes zero-balance entries",
+      "Integration: ClientRollback balance recalculation rebuilds balances from remaining credits/debits",
+      "Integration: ClientRollback rollback deletes correct rows removes actions with action_index >= firstActionIndex",
+      "Integration: ClientRollback rollback deletes correct rows removes blocks at and after rollback point",
+      "Integration: ClientRollback rollback deletes correct rows removes credits with action_index >= firstActionIndex",
+      "Integration: ClientRollback rollback deletes correct rows removes sync_meta entries at and after rollback point",
+      "Integration: ClientRollback rollback deletes correct rows removes transactions at and after rollback point",
+      "Integration: ClientRollback rollback then re-sync allows new data to be applied after rollback",
+      "Integration: ClientRollback rollback with no actions handles block with no actions cleanly",
+      "Integration: ClientRollback tokens.bridged re-derive clears bridged when the only v3 lock is orphaned and keeps it when one survives"
+    ],
     "cbad35bf1daff99f": [
       "vendored regtest_env twin exports regtestTimeOverride",
       "vendored regtest_env twin reads the scratch variable when set and 0 when unset",
       "vendored regtest_env twin still exports regtestHeight"
+    ],
+    "cbdbc8470015acc6": [
+      "Integration: startup DATETIME retype on real MariaDB is idempotent without changing metadata or values",
+      "Integration: startup DATETIME retype on real MariaDB matches the column metadata created by fresh sync SQL",
+      "Integration: startup DATETIME retype on real MariaDB preserves wall-clock values while retyping all three aged columns"
     ],
     "cc2a7408941db24a": [
       "ClientSync: source reorgs need the block quorum @regression does not count reports at different heights toward one quorum",
@@ -4493,6 +4682,11 @@
       "ClientSync handleBlock triggers catch-up on chain continuity failure",
       "ClientSync handleBlock verification disabled applies block immediately",
       "ClientSync handleBlock verifies chain continuity"
+    ],
+    "ce6599d5bc434589": [
+      "Integration: tokens owner refresh after an edit-ISSUE (xchain-indexer#39) carries the new owner to the replica in the transfer block, with no ledger row anywhere",
+      "Integration: tokens owner refresh, the windows that must stay quiet does not carry the row for a block the tick had no ISSUE in",
+      "Integration: tokens owner refresh, the windows that must stay quiet does not carry the row for a block whose only ISSUE on the tick is invalid"
     ],
     "ce91a71f01705b54": [
       "ClientSync: checkpoint-quorum rotation following @regression HALTS when a rotated checkpoint is not signed by the authoritative set (forged quorum)",
@@ -4574,10 +4768,26 @@
       "ClientSync: fetchAndApplySchema skips table with empty/falsy createSql",
       "ClientSync: fetchAndApplySchema swallows per-table doQuery error and continues"
     ],
+    "d1d68be89e493fba": [
+      "Smoke: Server Mode GET /schema returns tables",
+      "Smoke: Server Mode GET /snapshot returns decompressible data",
+      "Smoke: Server Mode GET /status returns 200 with block data",
+      "Smoke: Server Mode WebSocket connection accepted and receives status",
+      "Smoke: Server Mode config loads with valid defaults",
+      "Smoke: Server Mode getBlockHashRow returns hash fields",
+      "Smoke: Server Mode getLastBlock returns a value",
+      "Smoke: Server Mode hub is reachable",
+      "Smoke: Server Mode hub returns indexer configs",
+      "Smoke: Server Mode poll cycle completes without error",
+      "Smoke: Server Mode source DB connection succeeds"
+    ],
     "d1f0d0aeec5914a9": [
       "state_tree_roots SQL datetime DDL declares computed_at as DATETIME with its existing default",
       "state_tree_roots SQL datetime DDL declares no column with the TIMESTAMP type",
       "state_tree_roots SQL datetime DDL keeps contract_state_root nullable"
+    ],
+    "d276bbc2f251795a": [
+      "Integration: ServerPoller updateStatus updates broadcaster status with real block data"
     ],
     "d2f7258651218521": [
       "Database replica index_tickers tick prefix repair leaves full, wider, and missing tick prefixes unchanged",
@@ -4693,6 +4903,13 @@
       "Database connection retry bounds verifyDatabase does not retry rejected credentials",
       "Database connection retry bounds verifyDatabase stops retrying a closed port within its configured bound"
     ],
+    "d81e2076ef5e60ee": [
+      "Integration: index-map parity (advisory, NON-consensus) case 1: faithful replica matches the source (NULL-block source row excluded)",
+      "Integration: index-map parity (advisory, NON-consensus) case 2: equal row count + swapped identity diverges (the INSERT IGNORE bug)",
+      "Integration: index-map parity (advisory, NON-consensus) case 3: a NULL-block replica row the source lacks raises no false alarm",
+      "Integration: index-map parity (advisory, NON-consensus) case 4: advisory mismatch counter persists + increments (real sync_state)",
+      "Integration: index-map parity (advisory, NON-consensus) case 5: the bound is honored (rows above uptoBlock are excluded)"
+    ],
     "d87bf948f96ea270": [
       "HubClient getDecoderConfigs extracts xchain-decoder entries",
       "HubClient getDecoderConfigs skips non-object coin/network values defensively"
@@ -4744,6 +4961,12 @@
       "fixture ports does not add the offset to an explicit final port override",
       "fixture ports keeps base ports when CI_PORT_OFFSET is absent or zero",
       "fixture ports rejects invalid offsets and out-of-range results"
+    ],
+    "dcee421e56b3bcb3": [
+      "Integration: ServerPoller poll detects reorg when block count decreases",
+      "Integration: ServerPoller poll does nothing when no new blocks",
+      "Integration: ServerPoller poll processes multiple sequential blocks",
+      "Integration: ServerPoller poll records each block in transparency log"
     ],
     "dd497feb2a35ac52": [
       "ClientRollback cooldown-maturity escrow-release reversal deletes both backdated releases with the same keys as their refund credits",
@@ -5030,6 +5253,11 @@
       "Boundary: INSERT Batch Size (100 rows) uses INSERT IGNORE for index tables at any batch size",
       "Boundary: INSERT Batch Size (100 rows) uses INSERT for non-index tables at any batch size"
     ],
+    "ec77114beed6a450": [
+      "Integration: Client Live Sync duplicate block handling skips already-applied block without error",
+      "Integration: Client Live Sync live block applied via WebSocket applies a single block received via WS to replica",
+      "Integration: Client Live Sync live block applied via WebSocket applies multiple sequential blocks"
+    ],
     "ece551d681b05cc7": [
       "E2E: Reorg Propagation 3.1 Simple reorg (3 blocks) propagates reorg and new blocks correctly",
       "E2E: Reorg Propagation 3.2 Reorg with balance impact recalculates balances correctly after reorg",
@@ -5127,6 +5355,9 @@
       "SnapshotBuilder incremental window streaming rejects a schema-gap fault after the table header and first row",
       "SnapshotBuilder incremental window streaming writes the first window row before the database stream finishes"
     ],
+    "f1150c948244069d": [
+      "Integration: REST API GET /schema/:dbType/:chain/:network returns table DDLs"
+    ],
     "f1a34f26eb587a4d": [
       "anchor fold reader census keeps the updated-rows server layer free of the archive-head SQL reader",
       "anchor fold reader census pins the database updated-rows reader",
@@ -5191,6 +5422,14 @@
       "sync-owned table classification (registry exhaustiveness) keeps merkle_reorgs out of the streamed set but in the clearable set",
       "sync-owned table classification (registry exhaustiveness) never puts a table in both snapshot-builder sets (contradictory clear semantics)"
     ],
+    "f4f95d87d6f86904": [
+      "Integration: the follower at an armed height, and a reorg across it a reorg across the armed height reverts it, and re-advancing reproduces it exactly",
+      "Integration: the follower at an armed height, and a reorg across it a snapshot bootstrap AT the armed height commits the same roots as threading across it",
+      "Integration: the follower at an armed height, and a reorg across it commits the locked leaf inside balances_root at the armed height",
+      "Integration: the follower at an armed height, and a reorg across it commits the slot at the armed height, and the stored state_root reassembles from it",
+      "Integration: the follower at an armed height, and a reorg across it leaves both activation maps exactly as it found them",
+      "Integration: the follower at an armed height, and a reorg across it reports version 2 at the armed height and 1 immediately below it"
+    ],
     "f5a2f59de279c2b5": [
       "E2E: Disconnect/Resume Parity 10.2 Reorg while disconnected (June 2026 production scenario) a replica holding orphaned blocks must not silently follow the new chain; a re-seed converges it"
     ],
@@ -5246,6 +5485,11 @@
       "ClientSync decoder lookup-hole repair @regression never repairs from the bootstrap caller of verifyDecoderCompleteness",
       "ClientSync decoder lookup-hole repair @regression re-pages a short decoder lookup from id 0 at equal height and records the attempt",
       "ClientSync decoder lookup-hole repair @regression treats a source that moved past the replica as no reading: no repair, no aging"
+    ],
+    "f8facbeb1522c20a": [
+      "Integration: incremental snapshot over a deep window emits the rows the unbounded array path builds for the same view",
+      "Integration: incremental snapshot over a deep window ships a backdated maturity over a window that has no first action",
+      "Integration: incremental snapshot over a deep window streams every windowed table and reads each side set only below the window"
     ],
     "f904093dd63c32cc": [
       "contract_state_root: shadow-compute window @regression a shadow value NEVER reaches state_root",
@@ -5315,6 +5559,9 @@
       "state_hash attest_batch_head class, follower twin @regression gate: regtest and mainnet armed from genesis, testnet armed by the v0.23.0 cut, unknown network off",
       "state_hash attest_batch_head class, follower twin @regression literal twins equal the follower forward-carry and rollback constants",
       "state_hash attest_batch_head class, follower twin @regression selection: block-prefiltered stamped v5 head keyed by the completing chunk block, resolved status, total order"
+    ],
+    "fd52eeeddac52741": [
+      "Integration: incremental snapshot source fault mid-stream rejects, destroys the started response and frees the slot when the source connection drops"
     ],
     "fd58089ee0e9a693": [
       "ClientRollback rollback aborts before the transaction when the first-action read faults",
@@ -5403,6 +5650,11 @@
       "ClientSync bootstrapFromHeight seeds [base..tip] from one incremental snapshot and records the join block",
       "ClientSync bootstrapFromHeight stops at a schema-apply halt @regression retry wrapper rejects on the schema halt after one round, as a plain halt abort",
       "ClientSync bootstrapFromHeight throws when the source tip is unavailable (so the retry wrapper can restart)"
+    ],
+    "ff5ff8150abe0ded": [
+      "/status height labels against a real database @integration labels the counts with the database tip, not the broadcast height",
+      "/status height labels against a real database @integration publishes a null label when a block commits while the counts are read",
+      "/status height labels against a real database @integration reads the lookup id ceiling from the pinned batch view, excluding a later commit"
     ]
   },
   "scripts": {
@@ -6045,13 +6297,106 @@
       }
     },
     "test:integration": {
-      "error": "unparseable mocha json (exit 1): \n Exception during run: Error: TEST_DB_PASS must be set (plus TEST_DB_HOST/PORT/USER as needed) to run the DB-backed suites\n    at Object.<anonymous> (/Users/jdog/Sites/XChain-Platform/tmp/lanes/cx-mr-43/xchain-sync/test/integration/helpers/testDb.js:25:11)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.l"
+      "fileCount": 43,
+      "titleCount": 145,
+      "files": {
+        "test/integration/armed_source_handshake.test.js": "1dc85ba5837c0fa0",
+        "test/integration/balance_rebuild_scoped.test/01_full_rebuild.test.js": "583e44f81238b4c9",
+        "test/integration/balance_rebuild_scoped.test/02_client_applier.test.js": "aa7784c72b063358",
+        "test/integration/binary_replication.test.js": "b270a2265a5c716a",
+        "test/integration/client_bootstrap.test.js": "77ab7c8a3e19692d",
+        "test/integration/client_live_sync.test.js": "ec77114beed6a450",
+        "test/integration/client_rollback.test.js": "cb049522f4020b7d",
+        "test/integration/datetime_retype_real.test.js": "cbdbc8470015acc6",
+        "test/integration/emissions_parity.test.js": "37bc72a0a6979a91",
+        "test/integration/get_block_scoped_rows_lifecycle.test.js": "8ea1c406c845cec1",
+        "test/integration/incremental_window.test/01_bounded_window.test.js": "f8facbeb1522c20a",
+        "test/integration/incremental_window.test/02_abort_mid_table.test.js": "a4a02f01f102a7f7",
+        "test/integration/incremental_window.test/03_source_fault_mid_stream.test.js": "fd52eeeddac52741",
+        "test/integration/index_map_parity.test.js": "d81e2076ef5e60ee",
+        "test/integration/index_map_parity_http.test.js": "c99ff09c7317dddf",
+        "test/integration/lifecycle.test.js": "be9bdba4e50a9357",
+        "test/integration/replication_insert_shape.test.js": "82de2fae4693c94d",
+        "test/integration/server_polling.test/01_poll_start.test.js": "1e0ca4c243605c9c",
+        "test/integration/server_polling.test/02_poll_continuation.test.js": "dcee421e56b3bcb3",
+        "test/integration/server_polling.test/03_payload_rows.test.js": "c11384b71eadaffd",
+        "test/integration/server_polling.test/04_payload_indexes.test.js": "7d5a443952add2f9",
+        "test/integration/server_polling.test/05_action_probe_payloads.test.js": "4e3b2b369cf376be",
+        "test/integration/server_polling.test/06_action_probe_efficiency.test.js": "9a36127e4c977001",
+        "test/integration/server_polling.test/07_update_status.test.js": "d276bbc2f251795a",
+        "test/integration/server_rest_api.test.js": "4d60233a4d0d52f7",
+        "test/integration/server_rest_api.test/01_get_status_db_type_chain_network.test.js": "c99af0a2bafdfce4",
+        "test/integration/server_rest_api.test/02_get_schema_db_type_chain_network.test.js": "f1150c948244069d",
+        "test/integration/server_rest_api.test/03_get_snapshot_db_type_chain_network.test.js": "7e0925801ccae7f1",
+        "test/integration/server_rest_api.test/04_get_snapshot_db_type_chain_network_since_block_height.test.js": "8f25bc9eed65018d",
+        "test/integration/server_rest_api.test/05_get_transparency_db_type_chain_network_roots.test.js": "52c69be5fa7605f0",
+        "test/integration/server_rest_api.test/06_get_transparency_db_type_chain_network_proof_block_index.test.js": "5b17637c84d5cb70",
+        "test/integration/server_rest_api.test/07_get_transparency_db_type_chain_network_root_latest.test.js": "3c190d07814f2bdb",
+        "test/integration/server_rest_api.test/08_proxy_trust_rate_limit_wiring.test.js": "68f10a273308ebbe",
+        "test/integration/server_websocket.test.js": "2c414fbb86440ec6",
+        "test/integration/snapshot_concurrency.test.js": "cad1d26d53c24f5a",
+        "test/integration/state_checkpoints/scope_real.test.js": "17cd65b985544f4c",
+        "test/integration/status_height_labels_real.test.js": "ff5ff8150abe0ded",
+        "test/integration/subtree_armed_follower.test.js": "f4f95d87d6f86904",
+        "test/integration/subtree_shadow_cross_twin.test.js": "20ed0b54513008c0",
+        "test/integration/tokens.test/owner_edit_refresh.test.js": "ce6599d5bc434589",
+        "test/integration/tokens.test/supply_recompute.test.js": "5229b20ad602f73b",
+        "test/integration/transparency_log.test.js": "971aa02f9a73a797",
+        "test/integration/u64_bigint_round_trip_real.test.js": "b30837ef82c83a69"
+      }
     },
     "test:integration:ci": {
-      "error": "unparseable mocha json (exit 1): \n Exception during run: Error: TEST_DB_PASS must be set (plus TEST_DB_HOST/PORT/USER as needed) to run the DB-backed suites\n    at Object.<anonymous> (/Users/jdog/Sites/XChain-Platform/tmp/lanes/cx-mr-43/xchain-sync/test/integration/helpers/testDb.js:25:11)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.l"
+      "fileCount": 39,
+      "titleCount": 134,
+      "files": {
+        "test/integration/armed_source_handshake.test.js": "1dc85ba5837c0fa0",
+        "test/integration/balance_rebuild_scoped.test/01_full_rebuild.test.js": "583e44f81238b4c9",
+        "test/integration/balance_rebuild_scoped.test/02_client_applier.test.js": "aa7784c72b063358",
+        "test/integration/binary_replication.test.js": "b270a2265a5c716a",
+        "test/integration/client_rollback.test.js": "cb049522f4020b7d",
+        "test/integration/datetime_retype_real.test.js": "cbdbc8470015acc6",
+        "test/integration/get_block_scoped_rows_lifecycle.test.js": "8ea1c406c845cec1",
+        "test/integration/incremental_window.test/01_bounded_window.test.js": "f8facbeb1522c20a",
+        "test/integration/incremental_window.test/02_abort_mid_table.test.js": "a4a02f01f102a7f7",
+        "test/integration/incremental_window.test/03_source_fault_mid_stream.test.js": "fd52eeeddac52741",
+        "test/integration/index_map_parity.test.js": "d81e2076ef5e60ee",
+        "test/integration/index_map_parity_http.test.js": "c99ff09c7317dddf",
+        "test/integration/replication_insert_shape.test.js": "82de2fae4693c94d",
+        "test/integration/server_polling.test/01_poll_start.test.js": "1e0ca4c243605c9c",
+        "test/integration/server_polling.test/02_poll_continuation.test.js": "dcee421e56b3bcb3",
+        "test/integration/server_polling.test/03_payload_rows.test.js": "c11384b71eadaffd",
+        "test/integration/server_polling.test/04_payload_indexes.test.js": "7d5a443952add2f9",
+        "test/integration/server_polling.test/05_action_probe_payloads.test.js": "4e3b2b369cf376be",
+        "test/integration/server_polling.test/06_action_probe_efficiency.test.js": "9a36127e4c977001",
+        "test/integration/server_polling.test/07_update_status.test.js": "d276bbc2f251795a",
+        "test/integration/server_rest_api.test.js": "4d60233a4d0d52f7",
+        "test/integration/server_rest_api.test/01_get_status_db_type_chain_network.test.js": "c99af0a2bafdfce4",
+        "test/integration/server_rest_api.test/02_get_schema_db_type_chain_network.test.js": "f1150c948244069d",
+        "test/integration/server_rest_api.test/03_get_snapshot_db_type_chain_network.test.js": "7e0925801ccae7f1",
+        "test/integration/server_rest_api.test/04_get_snapshot_db_type_chain_network_since_block_height.test.js": "8f25bc9eed65018d",
+        "test/integration/server_rest_api.test/05_get_transparency_db_type_chain_network_roots.test.js": "52c69be5fa7605f0",
+        "test/integration/server_rest_api.test/06_get_transparency_db_type_chain_network_proof_block_index.test.js": "5b17637c84d5cb70",
+        "test/integration/server_rest_api.test/07_get_transparency_db_type_chain_network_root_latest.test.js": "3c190d07814f2bdb",
+        "test/integration/server_rest_api.test/08_proxy_trust_rate_limit_wiring.test.js": "68f10a273308ebbe",
+        "test/integration/server_websocket.test.js": "2c414fbb86440ec6",
+        "test/integration/snapshot_concurrency.test.js": "cad1d26d53c24f5a",
+        "test/integration/state_checkpoints/scope_real.test.js": "17cd65b985544f4c",
+        "test/integration/status_height_labels_real.test.js": "ff5ff8150abe0ded",
+        "test/integration/subtree_armed_follower.test.js": "f4f95d87d6f86904",
+        "test/integration/subtree_shadow_cross_twin.test.js": "20ed0b54513008c0",
+        "test/integration/tokens.test/owner_edit_refresh.test.js": "ce6599d5bc434589",
+        "test/integration/tokens.test/supply_recompute.test.js": "5229b20ad602f73b",
+        "test/integration/transparency_log.test.js": "971aa02f9a73a797",
+        "test/integration/u64_bigint_round_trip_real.test.js": "b30837ef82c83a69"
+      }
     },
     "test:integration:parity": {
-      "error": "unparseable mocha json (exit 1): \n Exception during run: Error: TEST_DB_PASS must be set (plus TEST_DB_HOST/PORT/USER as needed) to run the DB-backed suites\n    at Object.<anonymous> (/Users/jdog/Sites/XChain-Platform/tmp/lanes/cx-mr-43/xchain-sync/test/integration/helpers/testDb.js:25:11)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.l"
+      "fileCount": 2,
+      "titleCount": 8,
+      "files": {
+        "test/integration/index_map_parity.test.js": "d81e2076ef5e60ee",
+        "test/integration/index_map_parity_http.test.js": "c99ff09c7317dddf"
+      }
     },
     "test:mutate": {
       "skipped": "not a mocha command (runs npx)"
@@ -6300,7 +6645,12 @@
       }
     },
     "test:smoke": {
-      "error": "unparseable mocha json (exit 1): \n Exception during run: Error: TEST_DB_PASS must be set (plus TEST_DB_HOST/PORT/USER as needed) to run the DB-backed suites\n    at Object.<anonymous> (/Users/jdog/Sites/XChain-Platform/tmp/lanes/cx-mr-43/xchain-sync/test/integration/helpers/testDb.js:25:11)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.l"
+      "fileCount": 2,
+      "titleCount": 17,
+      "files": {
+        "test/smoke/client_smoke.test.js": "350a60ae36012e8e",
+        "test/smoke/server_smoke.test.js": "d1d68be89e493fba"
+      }
     }
   }
 }
