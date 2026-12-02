@@ -39,7 +39,7 @@ const INDEXER_CANONICAL_BLOBS = {
     'shared_rows_1.js': '29e1b14dc773ad990f64b726f45ce3dbc8d37856',
     'shared_rows_2.js': '3b64f30db7e398042aa1581e78b7c82a1767a94b',
     'shared_rows_3.js': 'a6aa94201c28de0c84c7204f8cfcce7d4fbe57ce',
-    'shared_rows_4.js': 'fb7fb6d1b24454c9161b49a2f9e84b9720fe56c1',
+    'shared_rows_4.js': 'd9c1bdebc113bb8ae2bfa815b20cad8062a51e13',
     'shared_rows_5.js': 'b5347af8ff6337db485dca7c884ca3517ba5a302',
 };
 const INDEXER_CANONICAL_SHA256 = {
@@ -47,7 +47,7 @@ const INDEXER_CANONICAL_SHA256 = {
     'shared_rows_1.js': 'f1c289c7c66baa1a93112993103945e6021733cbb756962b9be14dab79029b9c',
     'shared_rows_2.js': 'f26cf83f287e693f91a716f6db9af49b4df99a93c3ef054b26338252f21a69d3',
     'shared_rows_3.js': 'b2ad3a5c7e8fd648f4870ddfd4385847f834aada7999bf8807d3def7ae8ddd06',
-    'shared_rows_4.js': 'da45528363913580b2134e97ae331c3deacdae5f59b9a80ead482e24f7731ce6',
+    'shared_rows_4.js': '02db362315362c5aacc615bee5641346c5b40eca65fdb969357f39128c32819d',
     'shared_rows_5.js': '6474143db2aff11397013fd82ed8ccb12ca234e04a57bcecbb736bb2f680dd89',
 };
 
