@@ -39,7 +39,7 @@ describe('archive fold tables predicate', function () {
         assert.deepStrictEqual(captured.args, [67962387, 40, 60]);
     });
 
-    it('uses the unarmed fold floor on mainnet and refuses a missing network', async function () {
+    it('uses the armed fold floor on mainnet and refuses a missing network', async function () {
         let captured;
         const database = { doQuery: async (sql, args) => { captured = { sql, args }; return []; } };
         await TABLES.findInvalidArchiveHeadRows.call(database, 40, 60, 'mainnet', {});

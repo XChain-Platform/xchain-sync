@@ -35,11 +35,11 @@ describe('consensus anchor fold registry rows', function () {
         for (const key of KEYS) assert.strictEqual(registry.has(key), true);
     });
 
-    it('keeps both activation maps inert by default', function () {
+    it('arms both activation maps on mainnet by default', function () {
         withEnv(undefined, () => {
             for (const key of KEYS) {
                 assert.deepStrictEqual(registry.get(key), {
-                    mainnet: 9999999999,
+                    mainnet: 0,
                     'BTC:testnet': 155001,
                     'LTC:testnet': 4906040,
                     'DOGE:testnet': 67962387,
@@ -56,10 +56,10 @@ describe('consensus anchor fold registry rows', function () {
         });
     });
 
-    it('keeps both rows inactive below the sentinel', function () {
+    it('arms both rows on mainnet and keeps the bare testnet fallback inactive', function () {
         withEnv(undefined, () => {
             for (const key of KEYS) {
-                assert.strictEqual(registry.activeAt(key, 'mainnet', null, 99999999, null), false);
+                assert.strictEqual(registry.activeAt(key, 'mainnet', null, 0, null), true);
                 assert.strictEqual(registry.activeAt(key, 'testnet', null, 99999999, null), false);
             }
         });

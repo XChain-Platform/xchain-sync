@@ -36,19 +36,19 @@ const SHARED_ROW_FILES = ['shared_rows.js', 'shared_rows_1.js', 'shared_rows_2.j
     'shared_rows_3.js', 'shared_rows_4.js', 'shared_rows_5.js'];
 const INDEXER_CANONICAL_BLOBS = {
     'shared_rows.js':   'e4a16bc6e121ae1aa14a52788ecb836fd4c4cce6',
-    'shared_rows_1.js': '088d556015fc3ec95322b4f551a2b0efb191f7e4',
-    'shared_rows_2.js': 'f7906c1f870cf12039e04b7ae4b66a3327d3ba85',
-    'shared_rows_3.js': '160f4098d17d7a0d20b339f0f34a95bf8b43c429',
-    'shared_rows_4.js': 'dac8fa3f5c506ac52e779d850ec7db54fe5dbd96',
-    'shared_rows_5.js': '9362dcc1b09d427fa555f5bfa7b9921c95ec01ee',
+    'shared_rows_1.js': '29e1b14dc773ad990f64b726f45ce3dbc8d37856',
+    'shared_rows_2.js': '3b64f30db7e398042aa1581e78b7c82a1767a94b',
+    'shared_rows_3.js': 'a6aa94201c28de0c84c7204f8cfcce7d4fbe57ce',
+    'shared_rows_4.js': 'fb7fb6d1b24454c9161b49a2f9e84b9720fe56c1',
+    'shared_rows_5.js': 'b5347af8ff6337db485dca7c884ca3517ba5a302',
 };
 const INDEXER_CANONICAL_SHA256 = {
     'shared_rows.js':   'a834741de0cc8e04350fcc0ecd1b8376ede2cc5c730a486ee56ce9067d573f71',
-    'shared_rows_1.js': '141975560c1646036d08d86b1e8c55ead2afefc94900153ef08b9715cac50a91',
-    'shared_rows_2.js': 'f11392f3802e0274f6a771b5e1b2a795a4997d90914d8bb2a284af4d643f2d7a',
-    'shared_rows_3.js': 'd1de4a20c02fa2338ee10e70c5d262a498ebaf915074aa518355b5e3ac22bc44',
-    'shared_rows_4.js': '08e0e852d04c0736d88c19c6ae2c63d0061591c3dc700a22a9018a23a1d3069d',
-    'shared_rows_5.js': '9f7a58c210fba3559d9fcc5d6853f188782291e5aa378690f5fcdf2cf5338bb1',
+    'shared_rows_1.js': 'f1c289c7c66baa1a93112993103945e6021733cbb756962b9be14dab79029b9c',
+    'shared_rows_2.js': 'f26cf83f287e693f91a716f6db9af49b4df99a93c3ef054b26338252f21a69d3',
+    'shared_rows_3.js': 'b2ad3a5c7e8fd648f4870ddfd4385847f834aada7999bf8807d3def7ae8ddd06',
+    'shared_rows_4.js': 'da45528363913580b2134e97ae331c3deacdae5f59b9a80ead482e24f7731ce6',
+    'shared_rows_5.js': '6474143db2aff11397013fd82ed8ccb12ca234e04a57bcecbb736bb2f680dd89',
 };
 
 const READ_V2 = 'const r = require(process.argv[1]).computeArmedMapFingerprint();' +
@@ -207,8 +207,8 @@ describe('armed map v2: falsification on temp trees', function () {
         // no archive_publish set, so the row stays outside sync membership when a cut arms it.
         const root = tree();
         edit(root, 'src/consensus/gate_registry/shared_rows_5.js',
-            "'height', { mainnet: UNPINNED, 'BTC:testnet': 158557, 'LTC:testnet': 4949697, 'DOGE:testnet': 68035864, testnet: UNARMED, regtest: 0 });\n// archive_section_verdict_activation",
-            "'height', { mainnet: UNPINNED, 'BTC:testnet': 160000, 'LTC:testnet': 4949697, 'DOGE:testnet': 68035864, testnet: UNARMED, regtest: 0 });\n// archive_section_verdict_activation");
+            "'height', { mainnet: 0, 'BTC:testnet': 158557, 'LTC:testnet': 4949697, 'DOGE:testnet': 68035864, testnet: UNARMED, regtest: 0 });\n// archive_section_verdict_activation",
+            "'height', { mainnet: 0, 'BTC:testnet': 160000, 'LTC:testnet': 4949697, 'DOGE:testnet': 68035864, testnet: UNARMED, regtest: 0 });\n// archive_section_verdict_activation");
         const { get } = require(path.join(ROOT, 'src/consensus/gate_registry'));
         assert.strictEqual(get('archive_rollcall_presence_activation.ARCHIVE_ROLLCALL_PRESENCE_ACTIVATION')['BTC:testnet'],
             158557, 'the shipped row carries the v0.27.0 BTC:testnet height');
@@ -232,8 +232,8 @@ describe('armed map v2: falsification on temp trees', function () {
         // so a cut that arms it changes which checkpoints this replica accepts.
         const root = tree();
         edit(root, 'src/consensus/gate_registry/shared_rows_5.js',
-            "addGate('checkpoint_supersede_activation.CHECKPOINT_SUPERSEDE_ACTIVATION', 'height', { mainnet: UNPINNED, 'BTC:testnet': 158557,",
-            "addGate('checkpoint_supersede_activation.CHECKPOINT_SUPERSEDE_ACTIVATION', 'height', { mainnet: UNPINNED, 'BTC:testnet': 160000,");
+            "addGate('checkpoint_supersede_activation.CHECKPOINT_SUPERSEDE_ACTIVATION', 'height', { mainnet: 0, 'BTC:testnet': 158557,",
+            "addGate('checkpoint_supersede_activation.CHECKPOINT_SUPERSEDE_ACTIVATION', 'height', { mainnet: 0, 'BTC:testnet': 160000,");
         const { get } = require(path.join(ROOT, 'src/consensus/gate_registry'));
         assert.strictEqual(get('checkpoint_supersede_activation.CHECKPOINT_SUPERSEDE_ACTIVATION')['BTC:testnet'],
             158557, 'the shipped row carries the v0.27.0 BTC:testnet height');
