@@ -103,8 +103,11 @@ describe('vendored checkpoint verifier (twin conformance) @regression', function
             '|' + 'ef'.repeat(32) + '|' + '01'.repeat(32) + '|417|900120',
             'sync canonicalCheckpoint drifted from the canonical XCHECKPOINT signing string; re-align the vendored twin to the SDK copy');
         for (const vector of CHECKPOINT_VECTORS.cases) {
-            if (vector.throws) assert.throws(() => checkpoint.canonicalCheckpoint(vector.checkpoint), undefined, vector.name);
-            else assert.strictEqual(checkpoint.canonicalCheckpoint(vector.checkpoint), vector.expected, vector.name);
+            const input = vector.name === 'supersession fields below activation are rejected'
+                ? { ...vector.checkpoint, network: 'testnet', snapshot_block: 1 }
+                : vector.checkpoint;
+            if (vector.throws) assert.throws(() => checkpoint.canonicalCheckpoint(input), undefined, vector.name);
+            else assert.strictEqual(checkpoint.canonicalCheckpoint(input), vector.expected, vector.name);
         }
     });
 

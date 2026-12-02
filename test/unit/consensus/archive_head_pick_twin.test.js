@@ -35,10 +35,10 @@ describe('archive parent-pick predicate twin', function () {
                     'fold floor differs for ' + coin + ':' + network);
     });
 
-    it('arms the DOGE testnet floor and leaves mainnet UNARMED', function () {
+    it('arms the DOGE testnet and mainnet floors and leaves a missing network UNARMED', function () {
         const testnet = ours.foldArchiveHeadFloor('testnet', 'DOGE');
         assert.ok(Number.isFinite(testnet) && testnet < UNARMED, 'testnet DOGE fold floor is armed');
-        assert.strictEqual(ours.foldArchiveHeadFloor('mainnet', 'DOGE'), UNARMED);
+        assert.strictEqual(ours.foldArchiveHeadFloor('mainnet', 'DOGE'), 0);
         assert.strictEqual(ours.foldArchiveHeadFloor(undefined, 'DOGE'), UNARMED);
     });
 });
