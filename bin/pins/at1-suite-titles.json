@@ -214,18 +214,6 @@
       "updated rows token classes edit class reads through findEditedTokens with from, to and conn",
       "updated rows token classes supply class passes from, to and conn through and keys rows by action_index"
     ],
-    "0a64a672c0991eba": [
-      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression MAINNET arms contract_state_root and the escrow leaf from GENESIS on every coin, and no other slot",
-      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression all three testnet chains arm contract_state_root from GENESIS",
-      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression exactly the armed set is armed, and nothing else on any chain or height",
-      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression stateRootVersion reports 1 everywhere EXCEPT at and above an armed height",
-      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression the armed height is a real boundary, and is chain-local",
-      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression the escrow locked-balance leaf is off everywhere EXCEPT the armed chain",
-      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression the escrow-leaf SHADOW window is CLOSED everywhere, and ARMED WINS when both maps name a height",
-      "state_root reserved sub-trees: slot list @regression RESERVED_SUBTREES is exactly the non-v1 tail of merkle.STATE_SUBTREES, in order",
-      "state_root reserved sub-trees: slot list @regression the frozen slot list has exactly five names (a sixth would change every historical state_root)",
-      "state_root reserved sub-trees: slot list @regression there is no escrow sub-root: the locked leaf lives inside balances_root"
-    ],
     "0a9f32b553d98066": [
       "E2E: Decoder DB Lifecycle Incremental snapshot catches replica up from a since-block, including tx-scoped tables"
     ],
@@ -2319,6 +2307,18 @@
       "TransparencyLog recordBlock does not commit an epoch for block 0",
       "TransparencyLog recordBlock swallows a commitEpoch error so recordBlock still resolves"
     ],
+    "70e61ed21296c22c": [
+      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression MAINNET arms contract_state_root and the escrow leaf at each coin's KEY COLLATION height, and no other slot",
+      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression all three testnet chains arm contract_state_root from GENESIS",
+      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression exactly the armed set is armed, and nothing else on any chain or height",
+      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression stateRootVersion reports 1 everywhere EXCEPT at and above an armed height",
+      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression the armed height is a real boundary, and is chain-local",
+      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression the escrow locked-balance leaf is off everywhere EXCEPT the armed chain",
+      "state_root reserved sub-trees: gate is inert EXCEPT the armed set @regression the escrow-leaf SHADOW window is CLOSED everywhere, and ARMED WINS when both maps name a height",
+      "state_root reserved sub-trees: slot list @regression RESERVED_SUBTREES is exactly the non-v1 tail of merkle.STATE_SUBTREES, in order",
+      "state_root reserved sub-trees: slot list @regression the frozen slot list has exactly five names (a sixth would change every historical state_root)",
+      "state_root reserved sub-trees: slot list @regression there is no escrow sub-root: the locked leaf lives inside balances_root"
+    ],
     "71dbe5f3ab51e1b0": [
       "ServerPoller updateStatus calls broadcaster.updateStatus with correct shape",
       "ServerPoller updateStatus handles null lastPolledBlock",
@@ -2517,6 +2517,19 @@
     "7b5dc0d725692134": [
       "SyncService startServerMode creates broadcaster and snapshotBuilder",
       "SyncService startServerMode starts a poller for each discovered database"
+    ],
+    "7b906130dfdf4d59": [
+      "contract_state_root: frozen row-to-leaf mapping @regression MAX(id) runs over tombstones too: a deleted key stays deleted (the ordering trap)",
+      "contract_state_root: frozen row-to-leaf mapping @regression a SQL-NULL state_value is the deletion tombstone: no leaf, never a hash of null or \"\"",
+      "contract_state_root: frozen row-to-leaf mapping @regression a resurrected key comes back with its NEW value, not its pre-delete one",
+      "contract_state_root: frozen row-to-leaf mapping @regression an ordinary value hashes the RAW STORED STRING, never the JSON.parse form",
+      "contract_state_root: frozen row-to-leaf mapping @regression state_value = \"\" commits leafHash(\"\") and is distinct from absent",
+      "contract_state_root: frozen row-to-leaf mapping @regression the tombstone mapping DIFFERS from the block-merkle mapping, deliberately",
+      "contract_state_root: inertness @regression an INERT chain issues ZERO contract_state queries and offers no candidate",
+      "contract_state_root: inertness @regression an inert block stores NULL in the extension column, which is what EMPTY means",
+      "contract_state_root: inertness @regression every GENESIS-armed testnet chain queries from block 0, and each mainnet chain from its key collation height",
+      "contract_state_root: inertness @regression the ARMED chain DOES query and DOES offer a candidate (the gate really opened)",
+      "contract_state_root: inertness @regression the activation maps hold exactly the armed set, and MAINNET arms only contract_state_root, at key collation"
     ],
     "7bd37c7fd3de6737": [
       "getBlockLeafRows special-address canonicalization (consensus) canonicalizes credit/debit/escrow special addresses to their role token",
@@ -3073,19 +3086,6 @@
     ],
     "8c55921529d21bf6": [
       "E2E: Decoder DB Lifecycle Cold bootstrap replica bootstraps from a decoder full snapshot"
-    ],
-    "8c765fdafc0c1b24": [
-      "contract_state_root: frozen row-to-leaf mapping @regression MAX(id) runs over tombstones too: a deleted key stays deleted (the ordering trap)",
-      "contract_state_root: frozen row-to-leaf mapping @regression a SQL-NULL state_value is the deletion tombstone: no leaf, never a hash of null or \"\"",
-      "contract_state_root: frozen row-to-leaf mapping @regression a resurrected key comes back with its NEW value, not its pre-delete one",
-      "contract_state_root: frozen row-to-leaf mapping @regression an ordinary value hashes the RAW STORED STRING, never the JSON.parse form",
-      "contract_state_root: frozen row-to-leaf mapping @regression state_value = \"\" commits leafHash(\"\") and is distinct from absent",
-      "contract_state_root: frozen row-to-leaf mapping @regression the tombstone mapping DIFFERS from the block-merkle mapping, deliberately",
-      "contract_state_root: inertness @regression an INERT chain issues ZERO contract_state queries and offers no candidate",
-      "contract_state_root: inertness @regression an inert block stores NULL in the extension column, which is what EMPTY means",
-      "contract_state_root: inertness @regression every GENESIS-armed testnet and mainnet chain queries from block 0, with no below-arming region",
-      "contract_state_root: inertness @regression the ARMED chain DOES query and DOES offer a candidate (the gate really opened)",
-      "contract_state_root: inertness @regression the activation maps hold exactly the armed set, and MAINNET arms only contract_state_root, from genesis"
     ],
     "8ce01db438195e7a": [
       "Boundary: Config Parsing VERIFY_HASHES case insensitivity \"0\" does NOT disable (not the word false)",
@@ -5914,7 +5914,7 @@
         "test/unit/consensus/state_hash_fold_twin.test.js": "7bdc44c60cb9418e",
         "test/unit/consensus_pin_boot.test.js": "03d0b8b6f4107f85",
         "test/unit/consensus_primitive_conformance.test.js": "17cfe24244b89e9a",
-        "test/unit/contract_state_subtree.test.js": "8c765fdafc0c1b24",
+        "test/unit/contract_state_subtree.test.js": "7b906130dfdf4d59",
         "test/unit/contract_state_subtree.test/contract_state_root_arming_boundary.test.js": "1e2917ef8e99fd7f",
         "test/unit/contract_state_subtree.test/contract_state_root_frozen_row.test.js": "3498ab5bdacfbd7d",
         "test/unit/contract_state_subtree.test/contract_state_root_incremental_equals.test.js": "ed046892e95da65f",
@@ -6098,7 +6098,7 @@
         "test/unit/state_hash.test.js": "c54bb56b0f6fae1f",
         "test/unit/state_hash_attest_batch_stamp_gap.test.js": "fccc7e8c6d19424a",
         "test/unit/state_hash_index_map.test.js": "17946dcd3345474c",
-        "test/unit/state_subtree_activation.test.js": "0a64a672c0991eba",
+        "test/unit/state_subtree_activation.test.js": "70e61ed21296c22c",
         "test/unit/state_subtree_activation.test/state_root_reserved_sub_trees.test.js": "d623f47649b38518",
         "test/unit/state_subtree_activation.test/state_root_reserved_sub_trees_2.test.js": "ee22ef37c7d06c2b",
         "test/unit/state_subtree_activation.test/state_root_reserved_sub_trees_armed_set.test.js": "8e78b69ca3426aa3",
@@ -6542,7 +6542,7 @@
         "test/unit/client_sync_verified_tip/verifier_holes.test.js": "e1de1484f5a1626d",
         "test/unit/coins_conformance.test.js": "2442df610ebb6911",
         "test/unit/consensus_primitive_conformance.test.js": "17cfe24244b89e9a",
-        "test/unit/contract_state_subtree.test.js": "8c765fdafc0c1b24",
+        "test/unit/contract_state_subtree.test.js": "7b906130dfdf4d59",
         "test/unit/contract_state_subtree.test/contract_state_root_arming_boundary.test.js": "1e2917ef8e99fd7f",
         "test/unit/contract_state_subtree.test/contract_state_root_frozen_row.test.js": "3498ab5bdacfbd7d",
         "test/unit/contract_state_subtree.test/contract_state_root_incremental_equals.test.js": "ed046892e95da65f",
@@ -6609,7 +6609,7 @@
         "test/unit/state_hash.test.js": "c54bb56b0f6fae1f",
         "test/unit/state_hash_attest_batch_stamp_gap.test.js": "fccc7e8c6d19424a",
         "test/unit/state_hash_index_map.test.js": "17946dcd3345474c",
-        "test/unit/state_subtree_activation.test.js": "0a64a672c0991eba",
+        "test/unit/state_subtree_activation.test.js": "70e61ed21296c22c",
         "test/unit/state_subtree_activation.test/state_root_reserved_sub_trees.test.js": "d623f47649b38518",
         "test/unit/state_subtree_activation.test/state_root_reserved_sub_trees_2.test.js": "ee22ef37c7d06c2b",
         "test/unit/state_subtree_activation.test/state_root_reserved_sub_trees_armed_set.test.js": "8e78b69ca3426aa3",

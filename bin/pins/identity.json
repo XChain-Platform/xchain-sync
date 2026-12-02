@@ -1,5 +1,5 @@
 {
-  "armed_map_fingerprint": "d7bf931bdb660737d52803341be3f3590fa61649062afbffb2d762b43a591232",
+  "armed_map_fingerprint": "59733d446d82b26b47389f4eb31b07e2202e84fcfc8909534a2abb24c3f18c04",
   "armed_map_fingerprint_version": 2,
   "armedMapRows": {
     "archive_rollback_author_scope_activation.ARCHIVE_AUTHOR_SCOPE_JOIN_SQL": "c8b6c1753f86fb65689fbc5d72f001e9467d5553a91895a21c9cf48d643e8895",
@@ -35,10 +35,10 @@
     "stateHash.TOKEN_SUPPLY_STATE_HASH_ACTIVATION": "b001c97f34803ec49e27e693cda0c25884685f3b8772146eff4e5b5d570b7f34",
     "state_commitment_activation.STATE_COMMITMENT_ACTIVATION": "b001c97f34803ec49e27e693cda0c25884685f3b8772146eff4e5b5d570b7f34",
     "state_key_collation_activation.STATE_KEY_COLLATION_ACTIVATION": "e6d21de52a3742cc461eb29a72898f8e22333eb10b84537cfe1887996bebe569",
-    "state_subtree_activation.ESCROW_LOCKED_LEAF_ACTIVATION": "6b1e969116ba594e5fda7d043516077558457fac2b09cd528adae9160daa7242",
+    "state_subtree_activation.ESCROW_LOCKED_LEAF_ACTIVATION": "dea345df0ae213d9025d732ce753d8e1438de862344a3efbbbde521501ea2fc0",
     "state_subtree_activation.ESCROW_LOCKED_LEAF_SHADOW": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "state_subtree_activation.RESERVED_SUBTREES": "e79b57875e49e51d4d0a3212de05f2565c47a26f8241fbb7dc22dc439a001647",
-    "state_subtree_activation.STATE_SUBTREE_ACTIVATION": "fe4858e8a9f8a5cdd726d78c7b944c3941d9c3bb5453e837104da06650d4b2e3",
+    "state_subtree_activation.STATE_SUBTREE_ACTIVATION": "e76fe167c8896ae87902938ccd9cdbdbcd72e9cbfb1a0720ba78560d0d08c488",
     "state_subtree_activation.STATE_SUBTREE_SHADOW": "a0650e57be2ea766085bf3856ed22fb64bf96088725b5e24aad697d47dd6e0c7",
     "swq_source_cap_activation.STAKE_WEIGHT_MAX_KEYS_PER_SOURCE": "a68b412c4282555f15546cf6e1fc42893b7e07f271557ceb021821098dd66c1b",
     "swq_source_cap_activation.STAKE_WEIGHT_MAX_SOURCES": "40510175845988f13f6162ed8526f0b09f73384467fa855e1e79b44a56562a58",
