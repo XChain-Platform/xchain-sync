@@ -16,6 +16,7 @@
  ********************************************************************/
 
 const assert = require('assert');
+const mathjs = require('mathjs');
 const pinned = require('../../src/client/pinned_validators');
 
 const ENVKEY = 'CHECKPOINT_VALIDATORS_BTC_REGTEST';
@@ -27,6 +28,23 @@ const TESTNET_VALIDATORS = [
     { pubkey: 'c1de91459e8bd93de9e3263c26d886058593d3fdae57ad0c1bd48ca3dd22f32a', weight: '50000.00000000', source: 'mverify5szar1XwwAjqAnPUHbA814kfHh4' },
 ];
 
+function assertMainnetValidatorsOrInert(set, label){
+    if(set === null){
+        assert.strictEqual(set, null, label + ' is inert before the launch set is filled');
+        return;
+    }
+    assert.ok(Array.isArray(set) && set.length > 0, label + ' has a non-empty validator set');
+    set.forEach((validator, index) => {
+        const entry = label + '[' + index + ']';
+        assert.ok(validator && typeof validator === 'object' && !Array.isArray(validator), entry + ' is an object');
+        assert.match(validator.pubkey, /^[0-9a-fA-F]{64}$/, entry + ' has a 64-hex Ed25519 pubkey');
+        assert.strictEqual(typeof validator.weight, 'string', entry + ' weight is a string');
+        assert.match(validator.weight, /^[+]?(\d+\.?\d*|\.\d+)$/, entry + ' weight is numeric');
+        assert.ok(mathjs.bignumber(validator.weight).gt(0), entry + ' weight is positive');
+        assert.ok(typeof validator.source === 'string' && validator.source.trim() !== '', entry + ' has a source');
+    });
+}
+
 describe('pinnedValidators @regression', function(){
     afterEach(function(){ delete process.env[ENVKEY]; });
 
@@ -36,11 +54,10 @@ describe('pinnedValidators @regression', function(){
         }
     });
 
-    it('keeps mainnet and regtest INERT', function(){
+    it('accepts an inert or populated mainnet launch set and keeps regtest INERT', function(){
         for(const chain of ['BTC', 'LTC', 'DOGE']){
-            for(const net of ['mainnet', 'regtest']){
-                assert.strictEqual(pinned.getPinnedValidators(chain, net), null, chain + ':' + net);
-            }
+            assertMainnetValidatorsOrInert(pinned.getPinnedValidators(chain, 'mainnet'), chain + ':mainnet');
+            assert.strictEqual(pinned.getPinnedValidators(chain, 'regtest'), null, chain + ':regtest');
         }
     });
 
@@ -99,12 +116,11 @@ describe('pinnedValidators: the hub\'s full coin name @regression', function(){
         }
     });
 
-    it('resolves testnet pins and inert networks under the full coin names too', function(){
+    it('resolves testnet pins, either mainnet launch state, and inert regtest under full coin names', function(){
         for(const chain of ['bitcoin', 'litecoin', 'dogecoin']){
             assert.deepStrictEqual(pinned.getPinnedValidators(chain, 'testnet'), TESTNET_VALIDATORS, chain);
-            for(const net of ['mainnet', 'regtest']){
-                assert.strictEqual(pinned.getPinnedValidators(chain, net), null, chain + ':' + net);
-            }
+            assertMainnetValidatorsOrInert(pinned.getPinnedValidators(chain, 'mainnet'), chain + ':mainnet');
+            assert.strictEqual(pinned.getPinnedValidators(chain, 'regtest'), null, chain + ':regtest');
         }
     });
 });
