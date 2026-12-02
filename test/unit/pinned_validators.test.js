@@ -183,6 +183,64 @@ const goodSeed = {
     block_merkle_root: 'cd'.repeat(32), block_merkle_version: 1
 };
 
+const FULL_NAMES = { BTC: 'BITCOIN', LTC: 'LITECOIN', DOGE: 'DOGECOIN' };
+
+function clearFullNameOverrides(){
+    for(const [ticker, fullName] of Object.entries(FULL_NAMES)){
+        for(const network of ['MAINNET', 'TESTNET', 'REGTEST']){
+            delete process.env['CHECKPOINT_VALIDATORS_' + ticker + '_' + network];
+            delete process.env['CHECKPOINT_VALIDATORS_' + fullName + '_' + network];
+            delete process.env['CHECKPOINT_SEED_' + ticker + '_' + network];
+            delete process.env['CHECKPOINT_SEED_' + fullName + '_' + network];
+        }
+    }
+}
+
+describe('pinnedValidators: startup and getter name parity @regression', function(){
+    afterEach(clearFullNameOverrides);
+
+    it('reads full-name validator and seed keys through a ticker caller', function(){
+        const validatorsKey = 'CHECKPOINT_VALIDATORS_BITCOIN_REGTEST';
+        const seedKey = 'CHECKPOINT_SEED_BITCOIN_REGTEST';
+        process.env[validatorsKey] = JSON.stringify(goodSet);
+        process.env[seedKey] = JSON.stringify(goodSeed);
+        pinned.assertPinnedEnvOverrides({
+            [validatorsKey]: process.env[validatorsKey],
+            [seedKey]: process.env[seedKey]
+        });
+        assert.deepStrictEqual(pinned.getPinnedValidators('BTC', 'regtest'), goodSet);
+        assert.deepStrictEqual(pinned.getPinnedCheckpoint('BTC', 'regtest'), goodSeed);
+    });
+
+    it('keeps ticker keys ahead of full-name keys for a ticker caller', function(){
+        const ticker = [{ pubkey: 'bb'.repeat(32), weight: '100', source: 'T1' }];
+        process.env.CHECKPOINT_VALIDATORS_BTC_REGTEST = JSON.stringify(ticker);
+        process.env.CHECKPOINT_VALIDATORS_BITCOIN_REGTEST = JSON.stringify(goodSet);
+        assert.deepStrictEqual(pinned.getPinnedValidators('BTC', 'regtest'), ticker);
+    });
+
+    it('reads every full-name key the startup scan accepts through both caller spellings', function(){
+        for(const [ticker, fullName] of Object.entries(FULL_NAMES)){
+            for(const network of ['MAINNET', 'TESTNET', 'REGTEST']){
+                const validatorsKey = 'CHECKPOINT_VALIDATORS_' + fullName + '_' + network;
+                const seedKey = 'CHECKPOINT_SEED_' + fullName + '_' + network;
+                process.env[validatorsKey] = JSON.stringify(goodSet);
+                process.env[seedKey] = JSON.stringify(goodSeed);
+                pinned.assertPinnedEnvOverrides({
+                    [validatorsKey]: process.env[validatorsKey],
+                    [seedKey]: process.env[seedKey]
+                });
+                for(const caller of [ticker, fullName.toLowerCase()]){
+                    assert.deepStrictEqual(pinned.getPinnedValidators(caller, network), goodSet);
+                    assert.deepStrictEqual(pinned.getPinnedCheckpoint(caller, network), goodSeed);
+                }
+                delete process.env[validatorsKey];
+                delete process.env[seedKey];
+            }
+        }
+    });
+});
+
 function assertRefuses(env, needle){
     assert.throws(
         () => pinned.assertPinnedEnvOverrides(env),

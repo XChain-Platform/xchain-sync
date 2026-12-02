@@ -82,6 +82,7 @@ const UNREAD_STATE_HALTS = new Set([
 const SCHEMA_TRANSIENT_ERRNO = 1205;  // ER_LOCK_WAIT_TIMEOUT
 const SCHEMA_TRANSIENT_MAX_RETRIES = 3;
 const SCHEMA_TRANSIENT_BASE_MS = 2000;
+const CHECKPOINT_FETCH_FAILED = Symbol('checkpoint-fetch-failed');
 
 // Permanent bootstrap exhaustion. start()-time throws already unwind to
 // SyncService's sync.start().catch(... process.exit(1)) restart contract on their
@@ -5812,7 +5813,7 @@ class ClientSync {
     // past the tip, so the replica is catching up) or 'unanchored' (nothing anchored).
     async anchorLatestCheckpoint(source, validators){
         let cp = await this.fetchLatestCheckpoint(source);
-        if(!cp) return 'unanchored';
+        if(cp === CHECKPOINT_FETCH_FAILED) return 'unanchored';
         let binding = this.checkpointBindingMismatches(cp);
         if(binding) return this.haltCheckpoint(cp, binding, 'checkpoint-binding-mismatch');
         if(this.checkpointSkipsAnchoring(cp)) return 'unanchored';
@@ -5878,15 +5879,15 @@ class ClientSync {
         }
     }
 
-    // The anchor source's /latest checkpoint body, or null on a transport fault or 404.
+    // Return the source's /latest body verbatim, or the failure marker after a transport warning.
     async fetchLatestCheckpoint(source){
         try {
             let url = source + '/checkpoint/indexer/' + this.chain + '/' + this.network + '/latest';
             let resp = await axios.get(url, { headers: this.upstreamHeaders(), timeout: 10000 });
-            return (resp && resp.data) || null;
+            return resp ? resp.data : undefined;
         } catch(e){
             this.warnCheckpointFetchFailure(source, e);
-            return null;
+            return CHECKPOINT_FETCH_FAILED;
         }
     }
 
@@ -5935,9 +5936,9 @@ class ClientSync {
     // An absent field is left to the quorum check, since the canonical signs both fields.
     checkpointBindingMismatches(c){
         let mism = [];
-        if(c.chain != null && String(coinTicker(String(c.chain))).toUpperCase() !== String(this.coinTicker).toUpperCase())
+        if(c != null && c.chain != null && String(coinTicker(String(c.chain))).toUpperCase() !== String(this.coinTicker).toUpperCase())
             mism.push({ field: 'checkpoint_chain', a: c.chain, b: this.coinTicker });
-        if(c.network != null && String(c.network) !== String(this.network))
+        if(c != null && c.network != null && String(c.network) !== String(this.network))
             mism.push({ field: 'checkpoint_network', a: c.network, b: this.network });
         return mism.length ? mism : null;
     }
@@ -5949,10 +5950,26 @@ class ClientSync {
             this.network + ' from ' + source + ' (' + error.message + '); anchor not refreshed this cycle');
     }
 
-    // True when the checkpoint cannot be anchored this cycle: rootless, below the commitment
-    // flag-day, malformed, or a seq regression. Rootless at or above the flag-day is logged. No skip
-    // halts here; strict freshness measures a skipped cycle from the last verified anchor.
+    // Warn and skip when source-controlled fields cannot identify a checkpoint era.
+    checkpointBodyShapeSkipsAnchoring(cp){
+        const plainObject = cp !== null && typeof cp === 'object' && !Array.isArray(cp);
+        const networkOk = plainObject && typeof cp.network === 'string' && cp.network.trim() !== '';
+        const snapshotOk = plainObject && Number.isSafeInteger(cp.snapshot_block) && cp.snapshot_block >= 0;
+        if(plainObject && networkOk && snapshotOk) return false;
+        const snapshotBlock = plainObject ? cp.snapshot_block : undefined;
+        const network = plainObject ? cp.network : undefined;
+        getLogger().warn('Checkpoint-quorum anchor: served body for ' + this.chain + '/' + this.network +
+            ' is not a checkpoint (snapshot_block ' + JSON.stringify(snapshotBlock) + ', network ' +
+            JSON.stringify(network) + '); cannot judge pre-commitment, source may be withholding ' +
+            'anchorable checkpoints, not anchoring this cycle');
+        return true;
+    }
+
+    // Return true when the checkpoint cannot be anchored this cycle: malformed, rootless, below the
+    // commitment flag-day, or a seq regression. A valid legacy checkpoint stays silent only
+    // until the first anchor verifies. No skip halts here; strict freshness measures the cycle.
     checkpointSkipsAnchoring(cp){
+        if(this.checkpointBodyShapeSkipsAnchoring(cp)) return true;
         if(checkpointVerifier.commitmentMissing(cp)){
             getLogger().warn('Checkpoint-quorum anchor: source served a ROOTLESS checkpoint for ' +
                 this.chain + '/' + this.network + ' at block ' + cp.block_index +
@@ -5961,8 +5978,19 @@ class ClientSync {
                 'source may be withholding anchorable checkpoints, not anchoring this cycle');
             return true;
         }
-        // Pre-commitment: nothing to anchor, since below the flag day a served root is unsigned
-        if(cp.state_root == null || !checkpointVerifier.commitmentActive(cp)) return true;
+        // Treat pre-commitment checkpoints as normal before the first anchor. After one verifies,
+        // the same shape is a rewind or withholding signal even when its seq is higher.
+        if(cp.state_root == null || !checkpointVerifier.commitmentActive(cp)){
+            if(this._lastVerifiedCheckpointSeq !== null || this._lastVerifiedCheckpointBlock !== null){
+                getLogger().warn('Checkpoint-quorum anchor: source served a PRE-COMMITMENT checkpoint for ' +
+                    this.chain + '/' + this.network + ' at block ' + cp.block_index + ' (seq ' +
+                    cp.checkpoint_seq + ', snapshot_block ' + cp.snapshot_block +
+                    ') after a commitment-active checkpoint already verified (last verified seq ' +
+                    this._lastVerifiedCheckpointSeq + '); source may have rewound or be withholding newer ' +
+                    'checkpoints, not anchoring this cycle');
+            }
+            return true;
+        }
         if(typeof cp.block_index !== 'number'){
             getLogger().warn('Checkpoint-quorum anchor: served checkpoint for ' + this.chain + '/' +
                 this.network + ' has a non-number block_index (' + JSON.stringify(cp.block_index) +

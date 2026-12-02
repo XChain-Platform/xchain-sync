@@ -69,6 +69,7 @@
 const { getLogger } = require('../observability');
 const envConfig = require('../config');
 const { coinTicker } = require('../consensus-constants');
+const { COIN_FULL_NAME } = require('../coins');
 const swq = require('../consensus/stake_weighted_quorum');
 const logger = getLogger();
 const HEX64 = /^[0-9a-fA-F]{64}$/;
@@ -86,12 +87,15 @@ function tickerOf(chain) {
     return String(coinTicker(String(chain))).toUpperCase();
 }
 
-// Env names to try for (chain, network): the ticker form first, then the caller's own
-// spelling when it differs, so the full-name form operators already set keeps resolving.
+// Try ticker and canonical full-name forms for every caller, with ticker precedence.
+// Keep the caller's raw spelling as a fallback for names outside the coin registry.
 function envNames(keyFn, chain, network) {
-    const names = [keyFn(tickerOf(chain), network)];
+    const ticker = tickerOf(chain);
+    const names = [keyFn(ticker, network)];
+    const fullName = COIN_FULL_NAME[ticker];
+    if (fullName) names.push(keyFn(fullName, network));
     const raw = keyFn(chain, network);
-    if (raw !== names[0]) names.push(raw);
+    if (!names.includes(raw)) names.push(raw);
     return names;
 }
 
