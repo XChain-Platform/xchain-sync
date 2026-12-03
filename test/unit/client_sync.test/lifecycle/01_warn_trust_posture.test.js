@@ -11,11 +11,26 @@
 const {
     assert, sinon, axios, ClientSync, createMockDb, registerClientSyncHooks
 } = require('../support');
+const mathjs = require('mathjs');
+const pinnedValidators = require('../../../../src/client/pinned_validators');
 
 let sync, db, applier, rollback, hashVerifier, config, util;
 
 function assignState(state){
     ({ sync, db, applier, rollback, hashVerifier, config, util } = state);
+}
+
+function assertPopulatedMainnetValidators(set){
+    assert.ok(Array.isArray(set) && set.length > 0, 'mainnet has a non-empty validator set');
+    set.forEach((validator, index) => {
+        const entry = 'mainnet validator[' + index + ']';
+        assert.ok(validator && typeof validator === 'object' && !Array.isArray(validator), entry + ' is an object');
+        assert.match(validator.pubkey, /^[0-9a-fA-F]{64}$/, entry + ' has a 64-hex Ed25519 pubkey');
+        assert.strictEqual(typeof validator.weight, 'string', entry + ' weight is a string');
+        assert.match(validator.weight, /^[+]?(\d+\.?\d*|\.\d+)$/, entry + ' weight is numeric');
+        assert.ok(mathjs.bignumber(validator.weight).gt(0), entry + ' weight is positive');
+        assert.ok(typeof validator.source === 'string' && validator.source.trim() !== '', entry + ' has a source');
+    });
 }
 
 function registerWarnTrustPostureTests(){
@@ -43,7 +58,8 @@ function registerWarnTrustPostureTests(){
             assert.ok(warn.getCalls().some(c => /decoder replication has no hash-based rejection/.test(c.args[0])));
         });
 
-        it('indexer with 2+ sources emits no SINGLE-SOURCE warning, but DOES warn the checkpoint anchor is off', function(){
+        it('indexer with 2+ sources reports the actual mainnet checkpoint anchor state', function(){
+            const validators = pinnedValidators.getPinnedValidators('bitcoin', 'mainnet');
             let warn = sinon.stub(console, 'warn');
             sync.warnTrustPosture();
             // Cross-source quorum alone only outvotes a Byzantine minority; a
@@ -51,8 +67,14 @@ function registerWarnTrustPostureTests(){
             // that all-sources-collude is undefended.
             assert.ok(!warn.getCalls().some(c => /SINGLE-SOURCE/.test(c.args[0])),
                 'no single-source warning with 2+ sources');
-            assert.ok(warn.getCalls().some(c => /NO active checkpoint-quorum anchor/.test(c.args[0])),
-                'warns the checkpoint anchor is inactive');
+            const anchorWarning = warn.getCalls().some(c => /NO active checkpoint-quorum anchor/.test(c.args[0]));
+            if(validators === null){
+                assert.strictEqual(validators, null, 'mainnet validator set is inert before launch');
+                assert.strictEqual(anchorWarning, true, 'warns the checkpoint anchor is inactive');
+            } else {
+                assertPopulatedMainnetValidators(validators);
+                assert.strictEqual(anchorWarning, false, 'does not warn once the mainnet anchor is active');
+            }
         });
 
         it('indexer with the checkpoint anchor active and a pinned set emits no trust warnings', function(){
