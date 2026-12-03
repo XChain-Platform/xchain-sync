@@ -16,7 +16,7 @@
 
 module.exports = {
     indexer: {
-        through: '2026-12-01',
+        through: '2026-12-03',
         before: [
             '2026-05-30-balances-composite-index.sql',
             '2026-06-03-unique-full-column-index-addresses.sql',
@@ -94,25 +94,19 @@ module.exports = {
             '2026-11-16-price-snapshots-pair-status-ts-index.sql',
             '2026-11-17-file-multipart-uncapped.sql',
             '2026-11-19-pending-hub-pushes-widen-payload.sql',
-            '2026-11-19-vote-watermark-action-index-idx.sql'
+            '2026-11-19-vote-watermark-action-index-idx.sql',
+            '2026-12-01-state-tree-nodes-drop-child-indexes.sql'
         ],
         accounted: [
-            '2026-12-01-state-tree-nodes-drop-child-indexes.sql'
+            '2026-12-03-deploy-chunk-bounded-read-index.sql'
         ],
         hashes: {
-            '2026-12-01-state-tree-nodes-drop-child-indexes.sql': 'b3d96fa223c1e30ecb8c853b1c328ac3387d891c7f0e8eaba63620721a37b6c1'
+            '2026-12-03-deploy-chunk-bounded-read-index.sql': 'ec44d97c9a191650443f6c1939cee9678aa8fd25f29b625172068170f09da9aa'
         },
+        // Index-only: 2026-12-03-deploy-chunk-bounded-read-index.sql adds a non-unique secondary index on deploy_chunks.
         indexOnly: [
-            '2026-12-01-state-tree-nodes-drop-child-indexes.sql'
-        ],
-        indexDrops: {
-            '2026-12-01-state-tree-nodes-drop-child-indexes.sql': {
-                state_tree_nodes: {
-                    idx_left_hash: 'nonunique',
-                    idx_right_hash: 'nonunique'
-                }
-            }
-        }
+            '2026-12-03-deploy-chunk-bounded-read-index.sql'
+        ]
     },
     decoder: {
         through: '2026-08-22',
