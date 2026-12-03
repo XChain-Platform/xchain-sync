@@ -108,16 +108,25 @@ function extractColumnNames(ddl){
     return names;
 }
 
+// Tokenize into a deliberately closed alphabet before interpreting remote DDL.
+// Reject any byte that has no role in the supported column grammar.
 function tokenizeColumnDefinition(def){
     let tokens = [];
     for(let i = 0; i < def.length;){
+        // Ignore whitespace because the renderer supplies canonical spacing.
         if(/\s/.test(def[i])){ i++; continue; }
         let rest = def.slice(i), match = null;
+        // Recognize backtick names only when every identifier byte is harmless.
         if(rest[0] === '`') match = /^`([A-Za-z0-9_]+)`/.exec(rest);
+        // Keep string literals whole, permitting doubled quotes but no escapes.
         else if(rest[0] === "'") match = /^'(?:[^'\\\r\n\0]|'')*'/.exec(rest);
+        // Recognize bare words for types, attributes and unquoted identifiers.
         else if(/[A-Za-z_]/.test(rest[0])) match = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest);
+        // Recognize plain decimals without exponent or expression syntax.
         else if(rest[0] === '-' || /[0-9]/.test(rest[0])) match = /^-?\d+(?:\.\d+)?/.exec(rest);
+        // Admit only grammar punctuation: parentheses and commas.
         else if(rest[0] === '(' || rest[0] === ')' || rest[0] === ',') match = [rest[0]];
+        // Refuse comments, delimiters, operators, double quotes and backslashes.
         if(!match) return null;
         let text = match[0];
         tokens.push({ text, lower: text.toLowerCase() });
@@ -126,6 +135,8 @@ function tokenizeColumnDefinition(def){
     return tokens;
 }
 
+// Consume numeric type sizes or quoted ENUM and SET members as nonempty lists.
+// Refuse negative sizes, mixed argument classes and unbalanced parentheses.
 function consumeTypeArguments(tokens, state, type){
     if(!tokens[state.i] || tokens[state.i].text !== '(') return true;
     state.i++;
@@ -143,6 +154,8 @@ function consumeTypeArguments(tokens, state, type){
     return false;
 }
 
+// Consume CURRENT_TIMESTAMP with optional integer precision only.
+// Refuse function arguments that could turn a default into an expression.
 function consumeCurrentTimestamp(tokens, state){
     let token = tokens[state.i];
     if(!token || token.lower !== 'current_timestamp') return false;
@@ -156,6 +169,8 @@ function consumeCurrentTimestamp(tokens, state){
     return true;
 }
 
+// Limit defaults to NULL, one literal number, one string or CURRENT_TIMESTAMP.
+// Exclude functions, operators and references to other columns.
 function consumeDefault(tokens, state){
     let token = tokens[state.i];
     if(!token) return false;
@@ -166,6 +181,8 @@ function consumeDefault(tokens, state){
     return consumeCurrentTimestamp(tokens, state);
 }
 
+// Consume only the finite attribute allowlist and reject repeated attributes.
+// Treat NULL and NOT NULL as one choice so contradictory forms cannot survive.
 function consumeColumnAttributes(tokens, state){
     let seen = new Set();
     while(state.i < tokens.length){
@@ -196,6 +213,8 @@ function consumeColumnAttributes(tokens, state){
     return true;
 }
 
+// Limit generated columns to one copied identifier and a storage mode.
+// Refuse expressions, nested calls and trailing generated-column clauses.
 function consumeGeneratedColumn(tokens, state){
     const start = state.i;
     if(!tokens[start + 1] || tokens[start + 1].lower !== 'always' ||
@@ -208,6 +227,8 @@ function consumeGeneratedColumn(tokens, state){
     return true;
 }
 
+// Rebuild from accepted tokens so no unchecked source text reaches ALTER TABLE.
+// Normalize spacing while preserving literal spelling and argument order.
 function renderColumnTokens(tokens){
     let out = '';
     for(let i = 0; i < tokens.length; i++){
@@ -219,6 +240,8 @@ function renderColumnTokens(tokens){
     return out;
 }
 
+// Parse one quoted name, one known type and only allowed attributes.
+// Require full consumption so extra ALTER actions cannot trail the column.
 function parseColumnDefinition(def, columnName){
     let tokens = tokenizeColumnDefinition(def);
     if(!tokens || tokens.length < 2 || tokens[0].text !== '`' + columnName + '`') return null;
@@ -231,8 +254,7 @@ function parseColumnDefinition(def, columnName){
 }
 
 // Parse and rebuild a remote column definition before it reaches ALTER TABLE.
-// Return null to skip unsupported columns. Exclude every SQL comment form,
-// double quote, backslash, statement delimiter and extra action.
+// Refuse quoted-parenthesis tricks, SQL comments, delimiters and extra actions.
 function extractColumnDefinition(ddl, columnName){
     if(typeof ddl !== 'string' || typeof columnName !== 'string') return null;
     for(let line of ddl.split('\n')){
