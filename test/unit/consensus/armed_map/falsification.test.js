@@ -36,19 +36,19 @@ const SHARED_ROW_FILES = ['shared_rows.js', 'shared_rows_1.js', 'shared_rows_2.j
     'shared_rows_3.js', 'shared_rows_4.js', 'shared_rows_5.js'];
 const INDEXER_CANONICAL_BLOBS = {
     'shared_rows.js':   'e4a16bc6e121ae1aa14a52788ecb836fd4c4cce6',
-    'shared_rows_1.js': '29e1b14dc773ad990f64b726f45ce3dbc8d37856',
-    'shared_rows_2.js': '3b64f30db7e398042aa1581e78b7c82a1767a94b',
-    'shared_rows_3.js': 'a6aa94201c28de0c84c7204f8cfcce7d4fbe57ce',
-    'shared_rows_4.js': 'dc7c9205caa534d4057c5c4df3e43711411de953',
-    'shared_rows_5.js': 'b5347af8ff6337db485dca7c884ca3517ba5a302',
+    'shared_rows_1.js': '74f9b3d2fe630209f61a202a185076c8b9bbee31',
+    'shared_rows_2.js': 'a122154e5c35f5d0c93a66d0d4fbad4105ffb96a',
+    'shared_rows_3.js': '5b175c89a5663d0cba3eea7277efdb3bd5e29455',
+    'shared_rows_4.js': 'fe2e1877d8ed2292c16981d33ceb43cd91de59e1',
+    'shared_rows_5.js': 'c523ee2b823be78bc8c44eacb8c63f9c0b4cd7e0',
 };
 const INDEXER_CANONICAL_SHA256 = {
     'shared_rows.js':   'a834741de0cc8e04350fcc0ecd1b8376ede2cc5c730a486ee56ce9067d573f71',
-    'shared_rows_1.js': 'f1c289c7c66baa1a93112993103945e6021733cbb756962b9be14dab79029b9c',
-    'shared_rows_2.js': 'f26cf83f287e693f91a716f6db9af49b4df99a93c3ef054b26338252f21a69d3',
-    'shared_rows_3.js': 'b2ad3a5c7e8fd648f4870ddfd4385847f834aada7999bf8807d3def7ae8ddd06',
-    'shared_rows_4.js': '6950f75a8f8689bfa664a93cb4285ef7281d3b5232c072db45de27f321e1395f',
-    'shared_rows_5.js': '6474143db2aff11397013fd82ed8ccb12ca234e04a57bcecbb736bb2f680dd89',
+    'shared_rows_1.js': '9f5e50407eb9e3a13785c7f15e716e50849fdff1be853ed3080904e1d90e7267',
+    'shared_rows_2.js': 'f9a773b6b9b343b9774bc13bd9a4d62c08235a9bec1e1511bb423ef4aa6a54c4',
+    'shared_rows_3.js': '383eb2c9428da240376f2c2045f327fa606f64754a70bab3d5d759ba5e6b3c84',
+    'shared_rows_4.js': 'a823697aafacd3134a5a5d8f81dd91284eb403fb42db35c7f995d221943d04e9',
+    'shared_rows_5.js': 'c9113ed3e109109a51b95d923d03843823c87e3daacc1830a8ee164b22a61f19',
 };
 
 const READ_V2 = 'const r = require(process.argv[1]).computeArmedMapFingerprint();' +
