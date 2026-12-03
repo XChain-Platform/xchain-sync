@@ -30,6 +30,7 @@ const helmet      = require('helmet');
 const cors        = require('cors');
 const http        = require('http');
 const WebSocket   = require('ws');
+const { CappedWebSocket } = require('./server/capped_websocket');
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const config      = require('./config');
 const { computeArmedMapFingerprint } = require('./consensus/armed_map/fingerprint');
@@ -1667,8 +1668,17 @@ function installCrashHandlers(){
 // connection with 1009 before it is buffered or parsed.
 const WS_SUBSCRIBER_MAX_PAYLOAD = 64 * 1024;
 
+// Accepted sockets are CappedWebSocket instances, a hard send-buffer ceiling
+// set well above the broadcaster's own stall-tolerant WS_BACKPRESSURE_MAX_BYTES
+// so it only fires on a subscriber that has stopped reading altogether.
 function createSubscriberWss(){
-    return new WebSocket.Server({ noServer: true, maxPayload: WS_SUBSCRIBER_MAX_PAYLOAD });
+    const backpressure = Number(cfg['WS_BACKPRESSURE_MAX_BYTES']) || 16 * 1024 * 1024;
+    return new WebSocket.Server({
+        noServer: true,
+        maxPayload: WS_SUBSCRIBER_MAX_PAYLOAD,
+        WebSocket: CappedWebSocket,
+        maxBufferedBytes: 4 * backpressure
+    });
 }
 
 async function startApi(){
@@ -1680,6 +1690,9 @@ async function startApi(){
     const app = express();
     createApp(syncService, cfg, app);
     const server = http.createServer(app);
+    server.requestTimeout = 30 * 1000;
+    server.headersTimeout = 15 * 1000;
+    server.connectionsCheckingInterval = 1000;
 
     const wss = createSubscriberWss();
 

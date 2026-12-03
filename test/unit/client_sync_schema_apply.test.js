@@ -103,6 +103,15 @@ function registerFixpointCases(state){
 
 // The column self-heal, fetch-failure and bootstrap-abort cases.
 function registerHaltPathCases(state){
+    it('rejects CREATE text whose table name differs from its schema key', async function(){
+        sinon.stub(axios, 'get').resolves({ data: { tables: {
+            blocks: 'CREATE TABLE `sync_state` (`state_key` varchar(64))'
+        }}});
+        await state.sync.fetchAndApplySchema('http://a:3006');
+        assert.strictEqual(state.db.doQuery.called, false);
+        assert.strictEqual(state.sync.isHalted(), false);
+    });
+
     // The table already exists, so the apply never reaches CREATE TABLE and the fault is in the column
     // self-heal. That path used to swallow the server's refusal and report success, leaving the replica to
     // fail every later row on errno 1054 with halted:false. The refusal now reaches the fixpoint.

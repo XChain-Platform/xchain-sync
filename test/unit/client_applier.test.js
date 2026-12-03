@@ -242,7 +242,8 @@ function registerApplyBlockCases4(){
     it('does NOT rebuild balances on a decoder replica', async function(){
         db.dbType = 'decoder';
         let rb = sinon.stub(balanceHelpers, 'rebuildBalances').resolves();
-        await applier.applyBlock({ schema_version: liveVersion(), block_index: 5, data: { credits: [{ id: 1 }] } });
+        await applier.applyBlock({ schema_version: liveVersion(), block_index: 5,
+            data: { transactions: [{ tx_index: 1 }] } });
         assert.strictEqual(rb.called, false);
     });
 }

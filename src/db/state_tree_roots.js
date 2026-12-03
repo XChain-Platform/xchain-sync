@@ -49,11 +49,15 @@ module.exports = {
      * committed roots are compared against.
      *
      * @param {number} blockIndex
+     * @param {string} chain       the coin ticker
+     * @param {string} network
      * @returns {Promise<object[]>} the driver's row array, at most one row
      */
-    async getStateTreeRootByBlock(blockIndex){
+    async getStateTreeRootByBlock(blockIndex, chain, network){
         return await this.doQuery(
-            'SELECT state_root, block_merkle_root FROM state_tree_roots WHERE block_index=? LIMIT 1', [blockIndex]);
+            `SELECT state_root, block_merkle_root FROM state_tree_roots
+             WHERE block_index=? AND chain=? AND network=? LIMIT 1`,
+            [blockIndex, chain, network]);
     },
 
     /**

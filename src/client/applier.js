@@ -31,6 +31,7 @@ const { coinTicker }      = require('../consensus-constants');
 const { OPERATOR_LOCAL_TABLES, SOURCE_UNSTREAMED_TABLES, REPLICA_LEDGER_TABLES, orderSnapshotTables } = require('../server/snapshot_builder');
 const lifecycle           = require('../table_lifecycle');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
+const { assertSourceTables } = require('./apply_table_policy');
 const util = require('node:util');
 const { getLogger } = require('../observability');
 const logger = getLogger();
@@ -308,6 +309,7 @@ class ClientApplier {
     }
 
     async insertBlockRows(data){
+        assertSourceTables('live', data, (this.db && this.db.dbType) || 'indexer');
         for(let table in data){
             let rows = data[table];
             if(!rows || rows.length === 0) continue;
@@ -695,6 +697,7 @@ class ClientApplier {
     // natural-key collision and a wrong row hidden by a PRIMARY collision are
     // corrected.
     async insertSnapshotTables(tables, opts){
+        assertSourceTables('incremental', tables, (this.db && this.db.dbType) || 'indexer');
         let snapshotOpts = { ...(opts || {}), authoritativeSnapshot: true };
         for(let table in tables){
             let rows = tables[table];
@@ -1144,6 +1147,7 @@ class ClientApplier {
     // updated is a { table: [rows] } map; an old payload simply omits it.
     async applyUpdatedRows(updated){
         if(!updated || typeof updated !== 'object') return;
+        assertSourceTables('updated_rows', updated, (this.db && this.db.dbType) || 'indexer');
         for(let table in updated){
             let rows = updated[table];
             if(!rows || rows.length === 0) continue;

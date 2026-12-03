@@ -27,6 +27,14 @@ const DDL_BANNED_STATEMENT_RE = /;\s*(DROP|CREATE\s+TRIGGER|CREATE\s+PROCEDURE|C
 const DDL_WRONG_TYPE_RE = /^\s*CREATE\s+(TRIGGER|PROCEDURE|FUNCTION|EVENT|VIEW)\b/i;
 
 const VALID_WS_TYPES = new Set(['block', 'reorg', 'status']);
+const COLUMN_TYPES = new Set([
+    'tinyint', 'smallint', 'mediumint', 'int', 'integer', 'bigint',
+    'decimal', 'numeric', 'float', 'double', 'real', 'bit', 'boolean',
+    'char', 'varchar', 'binary', 'varbinary',
+    'tinytext', 'text', 'mediumtext', 'longtext',
+    'tinyblob', 'blob', 'mediumblob', 'longblob',
+    'date', 'datetime', 'timestamp', 'time', 'year', 'enum', 'set', 'json'
+]);
 
 // SQL identifiers (table, column, database) are restricted to [A-Za-z0-9_] and
 // 1 to 64 characters, which is what makes them safe to splice into DDL.
@@ -65,6 +73,22 @@ function validateDdl(sql){
     return { valid: true };
 }
 
+// Bind remote CREATE text to the table name carried beside it. Accept one
+// statement only; quoted semicolons remain data and an optional final delimiter
+// is harmless.
+function validateCreateTableDdl(sql, tableName){
+    const basic = validateDdl(sql);
+    if(!basic.valid) return basic;
+    const name = /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`([A-Za-z0-9_]+)`|([A-Za-z0-9_]+))\s*\(/i.exec(sql);
+    if(!name) return { valid: false, reason: 'DDL has no canonical CREATE TABLE name' };
+    if((name[1] || name[2]) !== tableName)
+        return { valid: false, reason: 'DDL table name does not match schema key' };
+    let masked = maskSqlQuoted(sql).trim();
+    if(masked.endsWith(';')) masked = masked.slice(0, -1);
+    if(masked.includes(';')) return { valid: false, reason: 'DDL contains more than one statement' };
+    return { valid: true };
+}
+
 // Extract the ordered list of column names from a CREATE TABLE DDL
 // (as produced by SHOW CREATE TABLE). Column definition lines are the
 // only lines that start with a backtick-quoted identifier; the opening
@@ -84,68 +108,137 @@ function extractColumnNames(ddl){
     return names;
 }
 
-// Extract a single column's definition from a CREATE TABLE DDL, suitable
-// for use as the body of `ALTER TABLE ... ADD COLUMN`. Returns the
-// backtick-quoted name plus its type/attributes (e.g.
-// "`new_col` varchar(255) DEFAULT NULL") with any trailing comma stripped.
-// Returns null if the column cannot be cleanly located, or if the
-// definition would smuggle additional actions into the ALTER. Two guards:
-//   1. Reject any line containing a semicolon (a hostile DDL could end the
-//      column line with "; DROP TABLE ...", slipping a second statement
-//      past validateDdl into the ALTER).
-//   2. Reject any line carrying a bare comma at parenthesis-depth 0 (after
-//      the trailing comma is stripped). MariaDB treats a single
-//      "ADD COLUMN `c` int, DROP COLUMN victim" ALTER as ONE valid
-//      statement; no semicolon, so guard 1 and multipleStatements:false
-//      both miss it. Commas inside parentheses (decimal(18,8),
-//      enum('a','b'), etc.) are part of the type and must survive, so the
-//      scan only trips on a comma at depth 0.
-// Callers should treat null as "skip this column" rather than aborting.
+function tokenizeColumnDefinition(def){
+    let tokens = [];
+    for(let i = 0; i < def.length;){
+        if(/\s/.test(def[i])){ i++; continue; }
+        let rest = def.slice(i), match = null;
+        if(rest[0] === '`') match = /^`([A-Za-z0-9_]+)`/.exec(rest);
+        else if(rest[0] === "'") match = /^'(?:[^'\\\r\n\0]|'')*'/.exec(rest);
+        else if(/[A-Za-z_]/.test(rest[0])) match = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest);
+        else if(rest[0] === '-' || /[0-9]/.test(rest[0])) match = /^-?\d+(?:\.\d+)?/.exec(rest);
+        else if(rest[0] === '(' || rest[0] === ')' || rest[0] === ',') match = [rest[0]];
+        if(!match) return null;
+        let text = match[0];
+        tokens.push({ text, lower: text.toLowerCase() });
+        i += text.length;
+    }
+    return tokens;
+}
+
+function consumeTypeArguments(tokens, state, type){
+    if(!tokens[state.i] || tokens[state.i].text !== '(') return true;
+    state.i++;
+    let expect = type === 'enum' || type === 'set' ? "'" : 'number';
+    let count = 0;
+    while(state.i < tokens.length){
+        let token = tokens[state.i];
+        if(token.text === ')' && count > 0){ state.i++; return true; }
+        if(count > 0){ if(token.text !== ',') return false; state.i++; token = tokens[state.i]; }
+        if(!token) return false;
+        if(expect === "'" ? token.text[0] !== "'" : !/^-?\d+(?:\.\d+)?$/.test(token.text)) return false;
+        if(expect === 'number' && token.text[0] === '-') return false;
+        state.i++; count++;
+    }
+    return false;
+}
+
+function consumeCurrentTimestamp(tokens, state){
+    let token = tokens[state.i];
+    if(!token || token.lower !== 'current_timestamp') return false;
+    state.i++;
+    if(tokens[state.i] && tokens[state.i].text === '('){
+        state.i++;
+        if(tokens[state.i] && /^\d+$/.test(tokens[state.i].text)) state.i++;
+        if(!tokens[state.i] || tokens[state.i].text !== ')') return false;
+        state.i++;
+    }
+    return true;
+}
+
+function consumeDefault(tokens, state){
+    let token = tokens[state.i];
+    if(!token) return false;
+    if(token.lower === 'null' || token.text[0] === "'" || /^-?\d+(?:\.\d+)?$/.test(token.text)){
+        state.i++;
+        return true;
+    }
+    return consumeCurrentTimestamp(tokens, state);
+}
+
+function consumeColumnAttributes(tokens, state){
+    let seen = new Set();
+    while(state.i < tokens.length){
+        let key = tokens[state.i].lower;
+        if(seen.has(key)) return false;
+        if(key === 'unsigned' || key === 'zerofill' || key === 'auto_increment'){ state.i++; seen.add(key); continue; }
+        if(key === 'null'){ state.i++; seen.add('nullable'); continue; }
+        if(key === 'not' && tokens[state.i + 1] && tokens[state.i + 1].lower === 'null'){
+            if(seen.has('nullable')) return false;
+            state.i += 2; seen.add('nullable'); continue;
+        }
+        if(key === 'character' && tokens[state.i + 1] && tokens[state.i + 1].lower === 'set' && tokens[state.i + 2]){
+            state.i += 3; seen.add(key); continue;
+        }
+        if(key === 'collate' && tokens[state.i + 1]){ state.i += 2; seen.add(key); continue; }
+        if(key === 'default'){ state.i++; if(!consumeDefault(tokens, state)) return false; seen.add(key); continue; }
+        if(key === 'comment' && tokens[state.i + 1] && tokens[state.i + 1].text[0] === "'"){
+            state.i += 2; seen.add(key); continue;
+        }
+        if(key === 'on' && tokens[state.i + 1] && tokens[state.i + 1].lower === 'update'){
+            state.i += 2; if(!consumeCurrentTimestamp(tokens, state)) return false; seen.add(key); continue;
+        }
+        if(key === 'generated' && consumeGeneratedColumn(tokens, state)){
+            seen.add(key); continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+function consumeGeneratedColumn(tokens, state){
+    const start = state.i;
+    if(!tokens[start + 1] || tokens[start + 1].lower !== 'always' ||
+       !tokens[start + 2] || tokens[start + 2].lower !== 'as' ||
+       !tokens[start + 3] || tokens[start + 3].text !== '(' ||
+       !tokens[start + 4] || !/^`?[A-Za-z0-9_]+`?$/.test(tokens[start + 4].text) ||
+       !tokens[start + 5] || tokens[start + 5].text !== ')' ||
+       !tokens[start + 6] || !['virtual', 'stored'].includes(tokens[start + 6].lower)) return false;
+    state.i += 7;
+    return true;
+}
+
+function renderColumnTokens(tokens){
+    let out = '';
+    for(let i = 0; i < tokens.length; i++){
+        let token = tokens[i];
+        if(token.text === '(') out += tokens[i - 1] && tokens[i - 1].lower === 'as' ? ' (' : '(';
+        else if(token.text === ',' || token.text === ')') out += token.text;
+        else out += (out && !out.endsWith('(') && !out.endsWith(',') ? ' ' : '') + token.text;
+    }
+    return out;
+}
+
+function parseColumnDefinition(def, columnName){
+    let tokens = tokenizeColumnDefinition(def);
+    if(!tokens || tokens.length < 2 || tokens[0].text !== '`' + columnName + '`') return null;
+    let type = tokens[1].lower;
+    if(!COLUMN_TYPES.has(type)) return null;
+    let state = { i: 2 };
+    if(!consumeTypeArguments(tokens, state, type)) return null;
+    if(!consumeColumnAttributes(tokens, state) || state.i !== tokens.length) return null;
+    return renderColumnTokens(tokens);
+}
+
+// Parse and rebuild a remote column definition before it reaches ALTER TABLE.
+// Return null to skip unsupported columns. Exclude every SQL comment form,
+// double quote, backslash, statement delimiter and extra action.
 function extractColumnDefinition(ddl, columnName){
-    if(typeof ddl !== 'string' || typeof columnName !== 'string')
-        return null;
+    if(typeof ddl !== 'string' || typeof columnName !== 'string') return null;
     for(let line of ddl.split('\n')){
         let trimmed = line.trim();
-        if(trimmed.charAt(0) !== '`') continue;
-        let endTick = trimmed.indexOf('`', 1);
-        if(endTick <= 1) continue;
-        if(trimmed.substring(1, endTick) !== columnName) continue;
-        let def = trimmed.replace(/,\s*$/, '');
-        if(def.indexOf(';') !== -1) return null;
-        // Depth scan for a bare top-level comma (a smuggled second ALTER action),
-        // QUOTE-AWARE: a '(' or ',' inside a string literal ('...'), a backtick
-        // identifier (`...`) or COMMENT text must not inflate depth or be read as a
-        // real separator. Without this a hostile schema line like
-        //   `evil` int COMMENT '(' , DROP COLUMN `victim`
-        // pushes depth to 1 on the quoted '(' so the top-level ", DROP COLUMN" comma
-        // is seen at depth 1 and slips past, splicing a second action into the ALTER.
-        // MariaDB escapes a quote by doubling it ('' / ``); skip the pair so the quoted
-        // region does not close early and re-expose attacker text.
-        let depth = 0;
-        let inStr = false, inTick = false;
-        for(let i = 0; i < def.length; i++){
-            let ch = def.charAt(i);
-            if(inStr){
-                if(ch === "'"){
-                    if(def.charAt(i + 1) === "'"){ i++; continue; } // escaped quote
-                    inStr = false;
-                }
-                continue;
-            }
-            if(inTick){
-                if(ch === '`'){
-                    if(def.charAt(i + 1) === '`'){ i++; continue; } // escaped backtick
-                    inTick = false;
-                }
-                continue;
-            }
-            if(ch === "'") inStr = true;
-            else if(ch === '`') inTick = true;
-            else if(ch === '(') depth++;
-            else if(ch === ')'){ if(depth > 0) depth--; } // clamp: a stray ')' from a quoted value
-            else if(ch === ',' && depth <= 0) return null;
-        }
-        return def;
+        if(!trimmed.startsWith('`' + columnName + '`')) continue;
+        return parseColumnDefinition(trimmed.replace(/,\s*$/, ''), columnName);
     }
     return null;
 }
@@ -270,6 +363,7 @@ function validateWsEvent(event){
 module.exports = {
     validateIdentifier,
     validateDdl,
+    validateCreateTableDdl,
     validateWsEvent,
     extractColumnNames,
     extractColumnDefinition,

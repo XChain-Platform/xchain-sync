@@ -12,6 +12,7 @@ const assert = require('assert');
 const {
     validateIdentifier,
     validateDdl,
+    validateCreateTableDdl,
     validateWsEvent,
     extractColumnNames,
     extractColumnDefinition,
@@ -105,6 +106,17 @@ describe('validation', function(){
             // CREATE VIEW, so this guard is defensive. Confirm a real CREATE VIEW is
             // rejected by the earlier start guard instead.
             assert.match(validateDdl('CREATE VIEW v AS SELECT 1').reason, /does not start with CREATE TABLE/);
+        });
+    });
+
+    describe('validateCreateTableDdl', function(){
+        it('binds one CREATE statement to the advertised table', function(){
+            assert.deepStrictEqual(validateCreateTableDdl('CREATE TABLE `blocks` (`id` int)', 'blocks'),
+                { valid: true });
+            assert.match(validateCreateTableDdl('CREATE TABLE `sync_state` (`id` int)', 'blocks').reason,
+                /does not match/);
+            assert.match(validateCreateTableDdl('CREATE TABLE `blocks` (`id` int); UPDATE x SET y=1', 'blocks').reason,
+                /more than one statement/);
         });
     });
 });

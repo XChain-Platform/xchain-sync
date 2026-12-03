@@ -42,6 +42,7 @@ const { classDigests } = require('./state_hash_classes');
 const verifiedTip = require('./verified_tip');
 const haltPersistence = require('./halt_persistence');
 const sourceRetry = require('./source_retry');
+const catchUpAnchorGrace = require('./catch_up_anchor_grace');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { retroactiveCapBlocks, admitRetroactiveRewind } = require('./retroactive_admission');
 const replicatedTables = require('../schema/replicated_tables');
@@ -83,6 +84,37 @@ const SCHEMA_TRANSIENT_ERRNO = 1205;  // ER_LOCK_WAIT_TIMEOUT
 const SCHEMA_TRANSIENT_MAX_RETRIES = 3;
 const SCHEMA_TRANSIENT_BASE_MS = 2000;
 const CHECKPOINT_FETCH_FAILED = Symbol('checkpoint-fetch-failed');
+const DEFAULT_SNAPSHOT_MAX_CONTENT = 536870912;
+
+function decodeSnapshotBody(body, maxBytes, source){
+    if(!Buffer.isBuffer(body) || body.length < 2 || body[0] !== 0x1f || body[1] !== 0x8b)
+        return body;
+    const cap = Number.isSafeInteger(maxBytes) && maxBytes > 0
+        ? maxBytes : DEFAULT_SNAPSHOT_MAX_CONTENT;
+    try {
+        return zlib.gunzipSync(body, { maxOutputLength: cap });
+    } catch(e){
+        if(e && (e.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError)){
+            const error = new Error('Refused oversized gzip snapshot body from ' + source +
+                ' above ' + cap + ' bytes');
+            error.code = 'ERR_SNAPSHOT_INFLATE_TOO_LARGE';
+            throw error;
+        }
+        return body;
+    }
+}
+
+function bootstrapWindowMismatch(snapshotData, base){
+    if(!Number.isSafeInteger(base) || base < 0)
+        return { field: 'since_block', a: 'non-negative safe integer', b: base };
+    if(Object.hasOwn(snapshotData, 'since_block') &&
+       (!Number.isSafeInteger(snapshotData.since_block) || snapshotData.since_block !== base))
+        return { field: 'since_block', a: base, b: snapshotData.since_block };
+    if(Object.hasOwn(snapshotData, 'block_height') &&
+       (!Number.isSafeInteger(snapshotData.block_height) || snapshotData.block_height < base))
+        return { field: 'block_height', a: 'safe integer at or above ' + base, b: snapshotData.block_height };
+    return null;
+}
 
 // Permanent bootstrap exhaustion. start()-time throws already unwind to
 // SyncService's sync.start().catch(... process.exit(1)) restart contract on their
@@ -97,6 +129,7 @@ class BootstrapExhaustedError extends Error {}
 // How many recent heights keep their applying block quorum on record, so a forked
 // re-delivery that arrives a few blocks late is still weighed against it.
 const APPLIED_QUORUM_MEMORY = 64;
+const RECENT_DEEP_REORG_MEMORY = 64;
 
 // Is the decoder `dispensers` table due a wall-clock reconcile? The one term of the
 // reconcile decision that carries no cycle-counter side effect, so the recurring status
@@ -494,6 +527,8 @@ class ClientSync {
         // Newest verified checkpoint block. Restored from sync_state at startup so a restart
         // cannot erase the strict-freshness base. null until the first anchor.
         this._lastVerifiedCheckpointSeq = this._lastVerifiedCheckpointBlock = null;
+        // Tip where the one-shot rootless catch-up grace began; undefined until read.
+        this._catchUpAnchorMark = undefined;
 
         // Truncated-replica join block. Set by bootstrapFromHeight when this chain
         // is seeded from a recent height (SYNC_BOOTSTRAP_DEPTH_*) rather than full
@@ -569,6 +604,7 @@ class ClientSync {
         // height: { votes: Set of sourceIndex, timer, event, rewind }. The delete side
         // follows the same quorum, timeout and strict rule as block application.
         this._pendingReorgs = new Map();
+        this._recentDeepReorgs = new Map();
 
         // Heights of source reorgs refused for lack of quorum under HASH_CONFIRM_STRICT.
         // The refused source's next block would otherwise land single-source through the
@@ -1363,7 +1399,7 @@ class ClientSync {
             }
             sourceTables.add(tableName);
             if(!createSql) continue;
-            let ddlCheck = validation.validateDdl(createSql);
+            let ddlCheck = validation.validateCreateTableDdl(createSql, tableName);
             if(!ddlCheck.valid){
                 getLogger().error('Rejected DDL for table ' + tableName + ': ' + ddlCheck.reason);
                 continue;
@@ -1708,14 +1744,8 @@ class ClientSync {
             decompress: true,
             maxContentLength: this.config['SNAPSHOT_MAX_CONTENT']
         });
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try {
-                jsonStr = zlib.gunzipSync(jsonStr);
-            } catch(e){
-                // Axios may already have decompressed the response.
-            }
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
         try {
             return JSON.parse(jsonStr.toString());
         } catch(parseErr){
@@ -2048,10 +2078,8 @@ class ClientSync {
             decompress: true,
             maxContentLength: this.config['SNAPSHOT_MAX_CONTENT']
         });
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
         try {
             return JSON.parse(jsonStr.toString());
         } catch(parseErr){
@@ -2060,41 +2088,46 @@ class ClientSync {
         }
     }
 
-    async applyBootstrapWindow(snapshotData, base, tip){
+    async applyBootstrapWindow(snapshotData, base, tip, source){
         const activationHeight = (typeof snapshotData.block_height === 'number')
             ? snapshotData.block_height : tip;
         if(await this.checkTrainActivation(activationHeight)) return false;
 
-        // since_block is the exact bound served; base is the requested fallback.
-        const servedBase = (typeof snapshotData.since_block === 'number') ? snapshotData.since_block : base;
+        const mismatch = bootstrapWindowMismatch(snapshotData, base);
+        if(mismatch){
+            await this.haltOnDivergence(base, [mismatch],
+                [source || this.primarySource()], 'bootstrap-since-block-mismatch');
+            return false;
+        }
+        // Pin the durable verification floor to the locally requested boundary.
         const previousPosture = {
             base: this._bootstrapBase,
             verifiedTip: this._verifiedTip,
             persistedVerifiedTip: this._persistedVerifiedTip
         };
         const result = await this.withApplyLock(async () => {
-            if(this.incrementalCatchUpBlocked(servedBase)) return 'blocked';
+            if(this.incrementalCatchUpBlocked(base)) return 'blocked';
             if(this.tracksVerifiedTip() && this._verifiedTip === undefined){
                 await this.loadVerifiedTip();
                 previousPosture.verifiedTip = this._verifiedTip;
                 previousPosture.persistedVerifiedTip = this._persistedVerifiedTip;
             }
-            if(this.incrementalCatchUpBlocked(servedBase)) return 'blocked';
-            this._bootstrapBase = servedBase;
+            if(this.incrementalCatchUpBlocked(base)) return 'blocked';
+            this._bootstrapBase = base;
             try {
                 await this.persistBootstrapBase(this._bootstrapBase, { rethrow: true });
             } catch(e){
                 await this.restoreBootstrapWindowPosture(previousPosture);
                 throw e;
             }
-            if(this.incrementalCatchUpBlocked(servedBase)){
+            if(this.incrementalCatchUpBlocked(base)){
                 await this.restoreBootstrapWindowPosture(previousPosture);
                 return 'blocked';
             }
             // The join block's hashes arrive verbatim (it has no predecessor here), so the
             // marker sits on it before the window lands; every block above it is walked.
             await this.adoptVerifiedTip(this._bootstrapBase, { strict: true });
-            if(this.incrementalCatchUpBlocked(servedBase)){
+            if(this.incrementalCatchUpBlocked(base)){
                 await this.restoreBootstrapWindowPosture(previousPosture);
                 return 'blocked';
             }
@@ -2191,7 +2224,7 @@ class ClientSync {
 
         const snapshotData = await this.fetchBootstrapWindow(source, base);
         if(this._stopping) return 'stopped';
-        const applyResult = await this.applyBootstrapWindow(snapshotData, base, tip);
+        const applyResult = await this.applyBootstrapWindow(snapshotData, base, tip, source);
         if(applyResult !== true) return applyResult;
         if(retryState) retryState.committedSource = source;
 
@@ -2239,10 +2272,8 @@ class ClientSync {
     }
 
     parseLookupPage(response, source, table, expected){
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
         let page;
         try {
             page = JSON.parse(jsonStr.toString());
@@ -2499,10 +2530,8 @@ class ClientSync {
         // Accept both plain JSON buffers and gzip-compressed buffers. A failed gzip
         // probe leaves the original bytes intact so the JSON parser can decide
         // whether the source returned a valid uncompressed snapshot.
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
 
         // Convert parse failures into a source-specific transfer error. A response
         // interrupted in transit often reaches this point as a syntactically
@@ -3439,10 +3468,8 @@ class ClientSync {
     }
 
     parseRepairTableResponse(response, source, table){
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
         let payload;
         try {
             payload = JSON.parse(jsonStr.toString());
@@ -3977,10 +4004,8 @@ class ClientSync {
             let response = await axios.get(url, { headers: ClientSync.prototype.upstreamHeaders.call(this),
                 responseType: 'arraybuffer', timeout: 300000, decompress: true,
                 maxContentLength: this.config['SNAPSHOT_MAX_CONTENT'] });
-            let jsonStr = response.data;
-            if(Buffer.isBuffer(jsonStr)){
-                try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-            }
+            let jsonStr = decodeSnapshotBody(response.data,
+                this.config['SNAPSHOT_MAX_CONTENT'], source);
             let page = JSON.parse(jsonStr.toString());
             if(page.schema_version !== expected)
                 throw new Error('Dispensers page schema mismatch: server=' +
@@ -5809,8 +5834,7 @@ class ClientSync {
         if(outcome === 'unanchored') await this.enforceVerifiedAnchorFreshness();
     }
 
-    // One anchor cycle. Returns 'verified', 'halted', 'ahead' (a quorum-valid checkpoint
-    // past the tip, so the replica is catching up) or 'unanchored' (nothing anchored).
+    // Run one anchor cycle. 'ahead' means a rootless catch-up inside its one-shot grace.
     async anchorLatestCheckpoint(source, validators){
         let cp = await this.fetchLatestCheckpoint(source);
         if(cp === CHECKPOINT_FETCH_FAILED) return 'unanchored';
@@ -5819,14 +5843,21 @@ class ClientSync {
         if(this.checkpointSkipsAnchoring(cp)) return 'unanchored';
         let freshnessMismatches = this.checkpointFreshnessMismatches(cp);
         if(freshnessMismatches) return this.haltCheckpoint(cp, freshnessMismatches, 'checkpoint-freshness-stale');
-        if(cp.block_index > this.lastAppliedBlock)               // not caught up to this checkpoint yet
-            return this.judgeCheckpointPastTip(cp, validators);
+        if(cp.block_index > this.lastAppliedBlock){
+            const pastTip = this.judgeCheckpointPastTip(cp, validators);
+            if(pastTip !== 'ahead') return pastTip;
+            return this.anchorCheckpointBelowTip(source, validators);
+        }
+        return this.anchorServedCheckpoint(cp, source, validators);
+    }
+
+    async anchorServedCheckpoint(cp, source, validators, missingOutcome){
         const q = this.verifyServedCheckpoint(cp, validators);
         if(!q) return 'unanchored';
         if(!q.valid) return this.anchorByRotation(cp, source);
         // Its committed roots must equal the replica's OWN recomputed roots at that height.
         let cmp = await this.checkpointRootsMatchLocal(cp);
-        if(cmp.status === 'missing') return 'unanchored';       // height not recomputed here (truncated bootstrap)
+        if(cmp.status === 'missing') return missingOutcome || 'unanchored';
         if(cmp.status === 'mismatch') return this.haltCheckpoint(cp, cmp.mismatches, 'checkpoint-quorum-divergence');
         await this.recordVerifiedCheckpointSeq(cp.checkpoint_seq);
         await this.recordVerifiedCheckpointBlock(cp.block_index);
@@ -5834,6 +5865,31 @@ class ClientSync {
             ' block ' + cp.block_index + ' (seq ' + cp.checkpoint_seq + ', ' + q.validSigs +
             ' valid sigs, weighted=' + q.weighted + ')');
         return 'verified';
+    }
+
+    async anchorCheckpointBelowTip(source, validators){
+        const tip = this.lastAppliedBlock;
+        if(!Number.isSafeInteger(tip) || tip < 0) return 'unanchored';
+        const configured = Number(this.config['CHECKPOINT_FRESHNESS_BLOCKS']);
+        const width = Math.min(Number.isSafeInteger(configured) && configured > 0 ? configured : 2000, 2000);
+        const from = Math.max(0, tip - width + 1);
+        const fetched = await this.fetchCheckpointRange(source, from, tip);
+        if(fetched.verdict){
+            getLogger().warn('Checkpoint-quorum anchor: latest checkpoint is past tip ' + tip +
+                ', but no checkpoint in [' + from + ', ' + tip + '] could be anchored (' + fetched.reason + ')');
+            return 'unanchored';
+        }
+        const candidates = fetched.chain.filter(cp => cp && Number.isSafeInteger(cp.block_index) && cp.block_index <= tip);
+        if(!candidates.length) return 'unanchored';
+        const cp = candidates.reduce((latest, row) => row.block_index > latest.block_index ? row : latest);
+        const binding = this.checkpointBindingMismatches(cp);
+        if(binding) return this.haltCheckpoint(cp, binding, 'checkpoint-binding-mismatch');
+        if(this.checkpointSkipsAnchoring(cp)) return 'unanchored';
+        const freshness = this.checkpointFreshnessMismatches(cp);
+        if(freshness) return this.haltCheckpoint(cp, freshness, 'checkpoint-freshness-stale');
+        // A rootless genuine checkpoint is catch-up only inside the one-shot grace.
+        const outcome = await this.anchorServedCheckpoint(cp, source, validators, 'rootless');
+        return outcome === 'rootless' ? this.judgeRootlessCatchUp(cp) : outcome;
     }
 
     // A checkpoint past the tip: 'ahead' when quorum-valid, else 'unanchored' with a warning.
@@ -6103,12 +6159,13 @@ class ClientSync {
             if(persisted === false) return;
         }
         this._lastVerifiedCheckpointBlock = blockIndex;
+        await this.clearCatchUpAnchorMark();
     }
 
     // Compare a checkpoint's committed roots to the replica's OWN recomputed
     // state_tree_roots row. Returns { status: 'match'|'mismatch'|'missing', mismatches }.
     async checkpointRootsMatchLocal(c){
-        let rows = await this.db.getStateTreeRootByBlock(c.block_index);
+        let rows = await this.db.getStateTreeRootByBlock(c.block_index, this.coinTicker, this.network);
         if(!rows || !rows.length) return { status: 'missing', mismatches: [] };
         let local = rows[0], mism = [];
         if(String(local.state_root).toLowerCase() !== String(c.state_root).toLowerCase())
@@ -6491,6 +6548,7 @@ class ClientSync {
         }
 
         const entry = this.recordReorgVote(event, sourceIndex, rewind);
+        if(depth > this.maxRollbackDepth) entry.deep = true;
         if(this.activeReorgVotes(entry) >= this.effectiveQuorum()){
             if(depth > this.maxRollbackDepth){
                 const admission = this.retroactiveReorgAdmission(event, depth,
@@ -6514,6 +6572,11 @@ class ClientSync {
     recordReorgVote(event, sourceIndex, rewind){
         const height = event.block_index;
         let entry = this._pendingReorgs.get(height);
+        if(!entry && this._recentDeepReorgs.has(height)){
+            entry = this._recentDeepReorgs.get(height);
+            this._recentDeepReorgs.delete(height);
+            this._pendingReorgs.set(height, entry);
+        }
         if(!entry){
             entry = { votes: new Set(), timer: null, event, rewind: false, reports: new Map() };
             this._pendingReorgs.set(height, entry);
@@ -6572,9 +6635,19 @@ class ClientSync {
         this._strictReorgPending.delete(height);
     }
 
+    rememberDeepReorgEvidence(height, entry){
+        this._recentDeepReorgs.delete(height);
+        this._recentDeepReorgs.set(height, entry);
+        while(this._recentDeepReorgs.size > RECENT_DEEP_REORG_MEMORY){
+            const oldest = this._recentDeepReorgs.keys().next().value;
+            this._recentDeepReorgs.delete(oldest);
+        }
+    }
+
     // Drop every held report and its timer when a halt stops the live apply path.
     clearAllPendingReorgs(){
         for(let [height] of this._pendingReorgs) this.clearPendingReorg(height);
+        this._recentDeepReorgs.clear();
         this._strictReorgPending.clear();
     }
 
@@ -6637,6 +6710,18 @@ class ClientSync {
             // Before the strict branch: a refuted report must not hold catch-up either.
             if(await this.refuteLateDissent(height, entry)) return;
             if(this._stopping || this._pendingReorgs.get(height) !== entry) return;
+            if(entry.deep && this.activeReorgVotes(entry) < this.effectiveQuorum()){
+                if(this.entryHasRetroactiveReport(entry)) return;
+                const voters = [...entry.votes].filter(idx => !this._evictedSources.has(idx));
+                this.rememberDeepReorgEvidence(height, entry);
+                this.clearPendingReorg(height);
+                const strikeHeight = Number.isSafeInteger(this.lastAppliedBlock)
+                    ? this.lastAppliedBlock : height;
+                getLogger().warn('Cross-source quorum timeout for over-depth reorg at block ' + height +
+                    ': no quorum, not unwinding or halting; striking ' + voters.length + ' source(s)');
+                for(const idx of voters) this.strikeSource(idx, strikeHeight);
+                return;
+            }
             if(this.config['HASH_CONFIRM_STRICT']){
                 getLogger().error('STRICT: Cross-source quorum timeout for reorg at block ' + height +
                     ', refusing to unwind on ' + this.activeReorgVotes(entry) + ' source(s) (HASH_CONFIRM_STRICT=true)');
@@ -6666,8 +6751,9 @@ class ClientSync {
 // distinguish permanent bootstrap exhaustion from transient sync errors. Hung on
 // the class rather than on module.exports so the file has ONE export shape.
 ClientSync.BootstrapExhaustedError = BootstrapExhaustedError;
+ClientSync.decodeSnapshotBody = decodeSnapshotBody;
 
 // The durable last-verified block and the durable halt write live in their own modules.
-Object.assign(ClientSync.prototype, verifiedTip, haltPersistence, sourceRetry);
+Object.assign(ClientSync.prototype, verifiedTip, haltPersistence, sourceRetry, catchUpAnchorGrace);
 
 module.exports = ClientSync;

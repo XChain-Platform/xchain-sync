@@ -276,6 +276,36 @@ describe('ClientSync bootstrap window posture restore failure @regression', func
     });
 });
 
+describe('ClientSync bootstrap window source boundary @regression', function(){
+    quietConsole();
+
+    it('refuses every malformed or shifted source echo before applying rows', async function(){
+        const cases = [
+            { since_block: 101, block_height: 200 },
+            { since_block: 100.5, block_height: 200 },
+            { since_block: '100', block_height: 200 },
+            { since_block: 100, block_height: 99 }
+        ];
+        for(const snapshot of cases){
+            const { sync, applier } = makeSync();
+            const halt = sinon.stub(sync, 'haltOnDivergence').resolves();
+            assert.strictEqual(await sync.applyBootstrapWindow(
+                { ...snapshot, tables: {} }, 100, 200, 'source-a'), false);
+            assert.strictEqual(halt.calledOnce, true);
+            assert.strictEqual(halt.firstCall.args[3], 'bootstrap-since-block-mismatch');
+            assert.strictEqual(applier.applyIncrementalSnapshot.called, false);
+        }
+    });
+
+    it('uses the requested floor when the optional echo is absent', async function(){
+        const { sync, applier } = makeSync();
+        assert.strictEqual(await sync.applyBootstrapWindow(
+            { block_height: 200, tables: {} }, 100, 200, 'source-a'), true);
+        assert.strictEqual(sync._bootstrapBase, 100);
+        assert.strictEqual(applier.applyIncrementalSnapshot.calledOnce, true);
+    });
+});
+
 describe('ClientSync bootstrap window posture restore failure @regression', function(){
     quietConsole();
 

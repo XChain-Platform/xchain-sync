@@ -122,8 +122,9 @@ describe('ClientSync: checkpoint-quorum anchor @regression', function(){
 
         assert.strictEqual(sync.isHalted(), false, 'a quorum-signed checkpoint matching local state must not halt');
         assert.ok(getStub.calledOnce, 'fetched the signed checkpoint');
-        assert.strictEqual(db.doQuery.getCalls().filter(call =>
-            call.args[0].includes('state_tree_roots')).length, 1, 'read the local state_tree_roots row once');
+        const rootReads = db.doQuery.getCalls().filter(call => call.args[0].includes('state_tree_roots'));
+        assert.strictEqual(rootReads.length, 1, 'read the local state_tree_roots row once');
+        assert.deepStrictEqual(rootReads[0].args[1], [100, 'BTC', 'regtest']);
     });
 
     it('HALTS when the checkpoint quorum is INVALID under the pinned set (rogue signer)', async function(){

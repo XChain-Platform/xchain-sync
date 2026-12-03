@@ -655,7 +655,10 @@ function addCheckpointConfig(config){
     // A cycle that anchors nothing (a withheld, unanchorable or unfetchable checkpoint,
     // including an unreachable CHECKPOINT_ANCHOR_URL) is measured from the newest
     // checkpoint this replica verified, so serving no anchorable checkpoint also halts.
-    // A quorum-valid checkpoint past the tip is a catch-up, not withholding, and is exempt.
+    // When the newest checkpoint is past the tip, the client checks the newest
+    // below-tip checkpoint from /range. A comparable mismatch halts and an empty range
+    // counts. A missing local root is catch-up only within one bound of the tip where
+    // that first happened; the mark is durable and only a verified anchor clears it.
     // That base is persisted in sync_state and reloaded at startup before catch-up runs an
     // anchor cycle, so a restart does not disarm the halt: a cleared halt re-fires each cycle,
     // across restarts, until a fresh anchor verifies. A stored value that fails validation

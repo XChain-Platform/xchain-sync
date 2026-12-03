@@ -293,7 +293,68 @@ describe('ClientSync: source reorgs need the block quorum @regression', function
     registerEvictedHeldCases();
     registerHaltAndInternalCases();
     registerStrictHoldPruneCases();
+    registerLoneDeepReportCases();
 });
+
+function registerLoneDeepReportCases(){
+    it('drops and strikes a lone over-depth report without halting', async function(){
+        let { sync, rollback } = makeSync({
+            MAX_ROLLBACK_DEPTH: 10, MAX_ROLLBACK_DEPTH_EXPLICIT: true
+        });
+        const strike = sinon.spy(sync, 'strikeSource');
+        await sync.handleEvent(reorgEvent(50), 0);
+        await pastTimeout(sync);
+        assert.strictEqual(rollback.rollback.called, false);
+        assert.strictEqual(sync.isHalted(), false);
+        assert.strictEqual(sync._pendingReorgs.has(50), false);
+        assert.strictEqual(strike.calledOnceWith(0, 100), true);
+    });
+
+    it('drops the same report before strict mode can hold catch-up', async function(){
+        let { sync, rollback } = makeSync({
+            HASH_CONFIRM_STRICT: true, MAX_ROLLBACK_DEPTH: 10,
+            MAX_ROLLBACK_DEPTH_EXPLICIT: true
+        });
+        await sync.handleEvent(reorgEvent(50), 0);
+        await pastTimeout(sync);
+        assert.strictEqual(rollback.rollback.called, false);
+        assert.strictEqual(sync._strictReorgPending.size, 0);
+        assert.strictEqual(sync.incrementalCatchUpBlocked(101), false);
+    });
+
+    it('preserves the halt when a quorum backs the over-depth report', async function(){
+        let { sync, rollback } = makeSync({
+            MAX_ROLLBACK_DEPTH: 10, MAX_ROLLBACK_DEPTH_EXPLICIT: true
+        });
+        await sync.handleEvent(reorgEvent(50), 0);
+        await sync.handleEvent(reorgEvent(50), 1);
+        assert.strictEqual(rollback.rollback.called, false);
+        assert.strictEqual(sync.getHaltInfo().reason, 'max-rollback-depth-exceeded');
+    });
+
+    it('preserves a staggered over-depth quorum after the first timeout', async function(){
+        for(const strict of [false, true]){
+            let { sync } = makeSync({
+                HASH_CONFIRM_STRICT: strict, MAX_ROLLBACK_DEPTH: 10,
+                MAX_ROLLBACK_DEPTH_EXPLICIT: true
+            });
+            await sync.handleEvent(reorgEvent(50), 0);
+            await pastTimeout(sync);
+            assert.strictEqual(sync.isHalted(), false);
+            await sync.handleEvent(reorgEvent(50), 1);
+            assert.strictEqual(sync.getHaltInfo().reason, 'max-rollback-depth-exceeded');
+        }
+    });
+
+    it('bounds remembered over-depth reports', function(){
+        let { sync } = makeSync();
+        for(let height = 0; height <= 64; height++)
+            sync.rememberDeepReorgEvidence(height, { votes: new Set([0]), reports: new Map() });
+        assert.strictEqual(sync._recentDeepReorgs.size, 64);
+        assert.strictEqual(sync._recentDeepReorgs.has(0), false);
+        assert.strictEqual(sync._recentDeepReorgs.has(64), true);
+    });
+}
 
 function registerStrictHoldPruneCases(){
     it('releases a strict hold above the tip when an agreed head rewind rolls back below it', async function(){
