@@ -30,8 +30,8 @@ const helmet      = require('helmet');
 const cors        = require('cors');
 const http        = require('http');
 const WebSocket   = require('ws');
-const { WS_SUBSCRIBER_MAX_PAYLOAD, websocketServerFactories } =
-    require('./server/request_resource_caps/websocket_server_registry.js');
+const wsServerRegistry = require('./server/request_resource_caps/websocket_server_registry.js');
+const { WS_SUBSCRIBER_MAX_PAYLOAD, websocketServerFactories } = wsServerRegistry;
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const config      = require('./config');
 const { computeArmedMapFingerprint } = require('./consensus/armed_map/fingerprint');
