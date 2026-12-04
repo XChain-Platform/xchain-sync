@@ -22,6 +22,7 @@
 const validation          = require('../util/validation');
 const balanceHelpers      = require('../db/balance_helpers');
 const { SCHEMA_VERSION }  = require('../schema/version');
+const replicatedTables    = require('../schema/replicated_tables');
 const { decodeValue }     = require('../util/wire_codec');
 const { rederiveEscrowGate } = require('./rollback');
 const { generatedColumns }   = require('../schema/generated_columns');
@@ -460,6 +461,25 @@ class ClientApplier {
         }
     }
 
+    // Refuse source tables absent from the local streamable-table registry.
+    assertFullSnapshotSourceTables(payloadTables, dbType){
+        const registered = dbType === 'indexer'
+            ? lifecycle.tablesWhere(row => !['local', 'hub-mirror', 'follower-derived'].includes(row.replication))
+            : replicatedTables.getReplicatedTables('decoder');
+        const allowed = new Set(registered);
+        for(const table of payloadTables){
+            if(!allowed.has(table))
+                throw new Error('Rejected unregistered source table ' + table + ' on full snapshot');
+        }
+    }
+
+    fullSnapshotTables(snapshotData, localTables, dbType){
+        const payloadTables = this.payloadSnapshotTableNames(snapshotData);
+        this.assertClearableTables(payloadTables);
+        this.assertFullSnapshotSourceTables(payloadTables, dbType);
+        return { payloadTables, tables: orderSnapshotTables([...new Set([...payloadTables, ...localTables])]) };
+    }
+
     logLargeTableInsert(table, rows){
         if(rows.length > 100)
             logger.info('  ' + table + ': ' + rows.length + ' rows');
@@ -511,8 +531,7 @@ class ClientApplier {
                 throw e;
             }
 
-            let payloadTables = this.payloadSnapshotTableNames(snapshotData);
-            let tables = orderSnapshotTables([...new Set([...payloadTables, ...localTables])]);
+            let { payloadTables, tables } = this.fullSnapshotTables(snapshotData, localTables, dbType);
             this.assertClearableTables(tables);
             // Reverse dependency order, using DELETE since TRUNCATE fails on FK-referenced tables.
             for(let i = tables.length - 1; i >= 0; i--)
