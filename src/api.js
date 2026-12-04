@@ -30,7 +30,8 @@ const helmet      = require('helmet');
 const cors        = require('cors');
 const http        = require('http');
 const WebSocket   = require('ws');
-const { CappedWebSocket } = require('./server/capped_websocket');
+const { WS_SUBSCRIBER_MAX_PAYLOAD, websocketServerFactories } =
+    require('./server/request_resource_caps/websocket_server_registry.js');
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const config      = require('./config');
 const { computeArmedMapFingerprint } = require('./consensus/armed_map/fingerprint');
@@ -1670,19 +1671,12 @@ function installCrashHandlers(){
 // The only message a subscriber sends is a small heartbeat, so inbound frames
 // are capped far below the ws 100 MiB default; an oversize frame closes the
 // connection with 1009 before it is buffered or parsed.
-const WS_SUBSCRIBER_MAX_PAYLOAD = 64 * 1024;
-
 // Accepted sockets are CappedWebSocket instances, a hard send-buffer ceiling
 // set well above the broadcaster's own stall-tolerant WS_BACKPRESSURE_MAX_BYTES
 // so it only fires on a subscriber that has stopped reading altogether.
 function createSubscriberWss(){
     const backpressure = Number(cfg['WS_BACKPRESSURE_MAX_BYTES']) || 16 * 1024 * 1024;
-    return new WebSocket.Server({
-        noServer: true,
-        maxPayload: WS_SUBSCRIBER_MAX_PAYLOAD,
-        WebSocket: CappedWebSocket,
-        maxBufferedBytes: 4 * backpressure
-    });
+    return websocketServerFactories.subscriber({ WebSocket, backpressure });
 }
 
 async function startApi(){
