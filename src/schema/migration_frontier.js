@@ -98,9 +98,11 @@ module.exports = {
             '2026-12-01-state-tree-nodes-drop-child-indexes.sql'
         ],
         accounted: [
+            '2026-12-03-attest-mirror-lap-position.sql',
             '2026-12-03-deploy-chunk-bounded-read-index.sql'
         ],
         hashes: {
+            '2026-12-03-attest-mirror-lap-position.sql': '88f7c58d46bea3511e2798e8dbc3a35e6361960e29d6cc842a0e0c08f6939a2a',
             '2026-12-03-deploy-chunk-bounded-read-index.sql': 'ec44d97c9a191650443f6c1939cee9678aa8fd25f29b625172068170f09da9aa'
         },
         // Index-only: 2026-12-03-deploy-chunk-bounded-read-index.sql adds a non-unique secondary index on deploy_chunks.

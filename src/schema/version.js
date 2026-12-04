@@ -351,6 +351,24 @@
  *       `state_tree_nodes`. It changes neither replicated columns nor payload
  *       shape, so an older follower can still store every streamed row. Indexer
  *       stays at 24 and decoder stays at 5.
+ *  25 - (indexer only) four nullable columns added to the stream:block `blocks`
+ *       table by the 2026-12-03-attest-mirror-lap-position migration:
+ *       attest_mirror_lap_start, attest_mirror_lap_rows,
+ *       attest_mirror_lap_after_block and attest_mirror_lap_after_action. They hold
+ *       the resumable position of the ATTEST mirror lap scan, which the source writes
+ *       onto the row of the block that produced it from
+ *       ATTEST_MIRROR_LAP_SCAN_ACTIVATION on, so a reorg that deletes the row rewinds
+ *       the scan with it. No follower reads them, but sync has no local-only column
+ *       class: the source streams `blocks` with SELECT * and ClientApplier names the
+ *       row's own keys, so the four keys ride every blocks row from the moment the
+ *       source migrates, NULL below the activation. A v24 follower has no column for
+ *       them and fails the block with an unknown-column error until a schema refresh
+ *       adds them from the source DDL. They stay in the blocks content-parity window,
+ *       so a replica that dropped them would read as divergent. Nothing here enters a
+ *       block-hash preimage: `blocks` carries the hash ids and is in no hash class.
+ *       The migration is mode=auto. The same frontier date carries
+ *       2026-12-03-deploy-chunk-bounded-read-index, a non-unique secondary index on
+ *       `deploy_chunks` recorded index-only. Decoder is unaffected and stays at 5.
  *
  * MIGRATION_FRONTIER is the machine-readable half of that accounting: `through`
  * is the newest migration DATE whose replicated DDL is folded into the version
@@ -376,6 +394,6 @@
 
 const MIGRATION_FRONTIER = require('./migration_frontier');
 
-const SCHEMA_VERSION = { indexer: 24, decoder: 5 };
+const SCHEMA_VERSION = { indexer: 25, decoder: 5 };
 
 module.exports = { SCHEMA_VERSION, MIGRATION_FRONTIER };
