@@ -362,12 +362,13 @@ describe('ClientSync catch-up 404 from a source that is behind @regression', fun
         sync._sourceLastReportedTip.set(1, 150);
         console.error.resetHistory();
 
-        await sync.handleIncrementalCatchUpFailure('http://a:3006', 101, notFound(), 100);
+        await sync.handleIncrementalCatchUpFailure('http://a:3006', 101, notFound(), 100,
+            undefined, new Set(['http://b:3006']));
 
         const lines = warnLines();
         assert.strictEqual(lines.length, 1);
         assert.ok(lines[0].includes('http://b:3006 reports tip 150 above the committed tip 100'));
-        assert.ok(lines[0].includes('asked only http://a:3006 and does not fail over'));
+        assert.ok(lines[0].includes('every active source reporting a higher tip refused this pass'));
         assert.strictEqual(lines[0].includes('replica is current'), false);
         assert.strictEqual(lines[0].includes('is behind'), false);
         assert.deepStrictEqual(console.error.getCalls().map(c => c.args.join(' ')), []);

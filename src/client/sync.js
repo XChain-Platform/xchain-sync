@@ -43,6 +43,7 @@ const verifiedTip = require('./verified_tip');
 const haltPersistence = require('./halt_persistence');
 const sourceRetry = require('./source_retry');
 const catchUpAnchorGrace = require('./catch_up_anchor_grace');
+const catchUpFailover = require('./catch_up_failover');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { retroactiveCapBlocks, admitRetroactiveRewind } = require('./retroactive_admission');
 const replicatedTables = require('../schema/replicated_tables');
@@ -2286,7 +2287,7 @@ class ClientSync {
         try {
             page = JSON.parse(jsonStr.toString());
         } catch(parseErr){
-            throw new Error('Snapshot download truncated or corrupt from ' + source +
+            throw this.corruptSnapshotBodyError('Snapshot download truncated or corrupt from ' + source +
                 ' (lookup page for ' + table + ' failed JSON.parse; likely a network interruption mid-transfer): ' +
                 parseErr.message);
         }
@@ -2370,7 +2371,9 @@ class ClientSync {
         return true;
     }
 
-    async healTailLookupsBeforeWalk(source, committedTip){
+    // A catch-up pass passes its `attempted` set so a refusal that a peer can serve
+    // rethrows into the pass's failover instead of holding the replica.
+    async healTailLookupsBeforeWalk(source, committedTip, attempted){
         if(!this.tracksVerifiedTip() || this._truncatedDepth < 1 ||
            !Number.isInteger(committedTip) || committedTip < 0 || !source) return 'ok';
         try {
@@ -2380,6 +2383,8 @@ class ClientSync {
             const paged = await this.syncLookupTablesPaged(source, { tip: committedTip }, guard);
             return paged === false ? 'moved' : 'ok';
         } catch(e){
+            if(attempted && !this.isLookupPageOverflow(e) &&
+               this.catchUpFailoverPeer(source, e, committedTip, attempted) !== null) throw e;
             if(this.isLookupPageOverflow(e)) await this.haltOnLookupPageTooLarge(source, e);
             else getLogger().warn(util.format('Lookup heal before verified-tail walk failed for ' +
                 this.chain + '/' + this.network + '/' + this.dbType + '; holding the replica:', e));
@@ -2548,7 +2553,7 @@ class ClientSync {
         try {
             snapshotData = JSON.parse(jsonStr.toString());
         } catch(parseErr){
-            throw new Error('Snapshot download truncated or corrupt from ' + source +
+            throw this.corruptSnapshotBodyError('Snapshot download truncated or corrupt from ' + source +
                 ' (JSON.parse failed; likely a network interruption mid-transfer): ' + parseErr.message);
         }
         return { snapshotData, skipLookups };
@@ -2803,7 +2808,7 @@ class ClientSync {
         await this.bootstrapFromSnapshot();
     }
 
-    async handleIncrementalCatchUpFailure(source, sinceBlock, error, dbTip){
+    async handleIncrementalCatchUpFailure(source, sinceBlock, error, dbTip, refreshCurrentTip, attempted){
         // Separate response-cap failures from ordinary transport and apply failures.
         // A deeply lagged replica cannot reduce an already oversized catch-up window
         // by retrying the identical request.
@@ -2814,6 +2819,10 @@ class ClientSync {
         }
         if(this.isContentLengthOverflow(error))
             return this.handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip);
+
+        // A source that refuses the pass must not hold back a replica that a peer
+        // reports it can advance.
+        if(await this.failOverCatchUp(source, sinceBlock, error, dbTip, refreshCurrentTip, attempted)) return;
 
         // A 404 means the queried source holds no rows at or past this height: the replica
         // is current or that source is behind. It logs one warn line instead of an error
@@ -2840,8 +2849,8 @@ class ClientSync {
 
     // Names the highest tip another active source has reported above the committed tip,
     // since the line must not call the replica current when a peer reports otherwise.
-    // Reported tips are self-asserted and catch-up asks only the queried source, so the
-    // line states what was observed and sets no failover or state.
+    // Failover has already tried every such peer by the time this runs, so the line
+    // states what was observed and sets no state.
     logCatchUpNotFound(source, sinceBlock, dbTip){
         let ahead = null;
         for(const i of this.activeSourceIndices()){
@@ -2856,7 +2865,7 @@ class ClientSync {
         }
         getLogger().warn('Incremental catch-up from block ' + sinceBlock + ' found nothing newer on ' +
             source + ' (404) while ' + ahead.source + ' reports tip ' + ahead.tip + ' above the committed tip ' +
-            dbTip + '; catch-up asked only ' + source + ' and does not fail over to another source.');
+            dbTip + '; every active source reporting a higher tip refused this pass.');
     }
 
     // A post-commit verification failure deliberately leaves the in-memory cursor
@@ -2910,12 +2919,13 @@ class ClientSync {
     // A block committed and never verified (a recompute that errored, a process
     // stopped mid-verification, a cleared halt) recomputes here first, so the
     // range below cannot bury it. Returns false when the pass must stop.
-    async prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard){
+    async prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard, source, attempted){
         if(dbTip === null){
             this.startVerifiedTipBelow(sinceBlock);
             return true;
         }
-        const healed = await this.healTailLookupsBeforeWalk(this.primarySource(), dbTip);
+        const healed = await this.healTailLookupsBeforeWalk(source || this.primarySource(), dbTip,
+            attempted || new Set());
         if(healed !== 'ok'){
             if(healed === 'moved'){
                 this._catchUpPending = true;
@@ -2981,11 +2991,10 @@ class ClientSync {
         return { snapshotData, skipLookups, sinceBlock };
     }
 
-    async runIncrementalCatchUp(refreshCurrentTip){
-        // Use one active preferred source for the entire pass so download, recovery,
-        // and optional verification share one upstream identity. An empty source list
-        // leaves the replica untouched and lets later triggers retry.
-        let source = this.primarySource();
+    async runIncrementalCatchUp(refreshCurrentTip, sourceOverride, attempted){
+        // Use one source (preferred, or the failover peer) for the whole pass so download,
+        // recovery, and verification share one upstream. No source: later triggers retry.
+        let source = sourceOverride || this.primarySource();
         if(!source) return;
 
         // Keep the resume values outside the try body because failure handling reports
@@ -3008,7 +3017,7 @@ class ClientSync {
             dbTip = await this.db.getLastBlock(null, { rethrow: true });
             sinceBlock = refreshCurrentTip && dbTip !== null ? dbTip : (dbTip === null ? 0 : dbTip) + 1;
 
-            if(!(await this.prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard))) return;
+            if(!(await this.prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard, source, attempted))) return;
 
             // A periodic live refresh includes the committed tip so its full-dump epoch
             // rows can converge; ordinary catch-up keeps the inclusive boundary above it.
@@ -3037,7 +3046,7 @@ class ClientSync {
         } catch(error){
             // Await recovery through the returned promise so fallback bootstraps and a
             // possible schema-heal retry retain their original completion semantics.
-            return this.handleIncrementalCatchUpFailure(source, sinceBlock, error, dbTip);
+            return this.handleIncrementalCatchUpFailure(source, sinceBlock, error, dbTip, refreshCurrentTip, attempted);
         }
     }
 
@@ -6762,6 +6771,7 @@ ClientSync.BootstrapExhaustedError = BootstrapExhaustedError;
 ClientSync.decodeSnapshotBody = decodeSnapshotBody;
 
 // The durable last-verified block and the durable halt write live in their own modules.
-Object.assign(ClientSync.prototype, verifiedTip, haltPersistence, sourceRetry, catchUpAnchorGrace);
+Object.assign(ClientSync.prototype, verifiedTip, haltPersistence, sourceRetry, catchUpAnchorGrace,
+    catchUpFailover);
 
 module.exports = ClientSync;
