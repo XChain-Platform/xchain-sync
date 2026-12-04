@@ -282,7 +282,7 @@ function schemaFaultSync(configOverrides){
     let built = makeSync(configOverrides);
     sinon.stub(axios, 'get').callsFake(async (url) => {
         if(url.indexOf('/status/') !== -1) return { data: { source_height: 1000000 } };
-        if(url.indexOf('/schema/') !== -1) return { data: { tables: { C: 'CREATE TABLE `C` (id INT)' } } };
+        if(url.indexOf('/schema/') !== -1) return { data: { tables: { blocks: 'CREATE TABLE `blocks` (id INT)' } } };
         if(url.indexOf('/snapshot-rows/') !== -1)
             return { data: Buffer.from(JSON.stringify({ schema_version: SCHEMA_VERSION.indexer,
                 table: 'x', max_id: 0, has_more: false, rows: [] })) };

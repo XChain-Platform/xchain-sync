@@ -20,6 +20,8 @@
  *
  ********************************************************************/
 
+const { parseCreateTableDdl } = require('../schema/create_table_ddl');
+
 // Compiled once at module load for performance
 const IDENTIFIER_RE = /^[A-Za-z0-9_]+$/;
 const DDL_START_RE  = /^\s*CREATE\s+TABLE\s/i;
@@ -73,9 +75,9 @@ function validateDdl(sql){
     return { valid: true };
 }
 
-// Bind remote CREATE text to the table name carried beside it. Accept one
-// statement only; quoted semicolons remain data and an optional final delimiter
-// is harmless.
+// Bind remote CREATE text to the table name carried beside it, then run it
+// through the lexing CREATE TABLE grammar, which refuses source forms, trailing
+// statements and any table option outside its allowlist.
 function validateCreateTableDdl(sql, tableName){
     const basic = validateDdl(sql);
     if(!basic.valid) return basic;
@@ -83,10 +85,8 @@ function validateCreateTableDdl(sql, tableName){
     if(!name) return { valid: false, reason: 'DDL has no canonical CREATE TABLE name' };
     if((name[1] || name[2]) !== tableName)
         return { valid: false, reason: 'DDL table name does not match schema key' };
-    let masked = maskSqlQuoted(sql).trim();
-    if(masked.endsWith(';')) masked = masked.slice(0, -1);
-    if(masked.includes(';')) return { valid: false, reason: 'DDL contains more than one statement' };
-    return { valid: true };
+    const parsed = parseCreateTableDdl(sql, tableName);
+    return parsed.valid ? { valid: true } : parsed;
 }
 
 // Extract the ordered list of column names from a CREATE TABLE DDL
@@ -295,6 +295,12 @@ function isAutoIncrementDefinition(def){
     return /\bAUTO_INCREMENT\b/i.test(maskSqlQuoted(def));
 }
 
+function isRequiredColumnWithoutDefault(def){
+    const tokens = (tokenizeColumnDefinition(def) || []).slice(2), args = ['collate', 'set', 'charset'];
+    const has = word => tokens.some((token, k) => token.lower === word && !(k > 0 && args.includes(tokens[k - 1].lower)));
+    return has('not') && has('null') && !has('default') && !has('auto_increment') && !has('generated');
+}
+
 // Find the source-side index that covers a single column, as declared in a
 // CREATE TABLE DDL (SHOW CREATE TABLE output). Returns
 // { type: 'primary'|'unique'|'index', name, columns } for the narrowest
@@ -389,6 +395,6 @@ module.exports = {
     validateWsEvent,
     extractColumnNames,
     extractColumnDefinition,
-    isAutoIncrementDefinition,
+    isAutoIncrementDefinition, isRequiredColumnWithoutDefault,
     extractKeyForColumn
 };

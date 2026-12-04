@@ -121,6 +121,26 @@ describe('validation', function(){
     });
 });
 
+describe('validation remote CREATE TABLE forms', function(){
+    it('rejects CREATE TABLE SELECT and LIKE forms', function(){
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` (`id` int) SELECT * FROM `sync_state`', 'blocks').valid, false);
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` LIKE `sync_state`', 'blocks').valid, false);
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` (LIKE `sync_state`)', 'blocks').valid, false);
+        assert.strictEqual(validateCreateTableDdl(
+            "CREATE TABLE `blocks` (`like` text COMMENT 'LIKE SELECT VALUES')", 'blocks').valid, true);
+    });
+
+    it('rejects CREATE TABLE source rows from VALUES', function(){
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` (`id` int) AS VALUES (1)', 'blocks').valid, false);
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` (`id` int) VALUES (1)', 'blocks').valid, false);
+    });
+});
+
 describe('validation', function(){
 
     describe('extractColumnNames', function(){

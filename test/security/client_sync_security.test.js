@@ -120,7 +120,7 @@ describe('ClientSync security', function(){
             axiosStub.get.resolves({
                 data: {
                     tables: {
-                        evil_table: 'DROP TABLE blocks'
+                        blocks: 'DROP TABLE blocks'
                     }
                 }
             });
@@ -158,7 +158,7 @@ describe('ClientSync security', function(){
             axiosStub.get.resolves({
                 data: {
                     tables: {
-                        evil: 'CREATE TRIGGER trg AFTER INSERT ON blocks FOR EACH ROW BEGIN END'
+                        blocks: 'CREATE TRIGGER trg AFTER INSERT ON blocks FOR EACH ROW BEGIN END'
                     }
                 }
             });

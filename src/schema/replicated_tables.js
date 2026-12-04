@@ -199,6 +199,18 @@ function getReplicatedTables(dbType){
     return [...new Set(all)];
 }
 
+// Permit remote schema healing only for tables that replicate through a sync
+// channel. The lifecycle registry supplies snapshot-only indexer tables, while
+// the topology remains the authority for streamed indexer and decoder tables.
+function getSchemaHealingTables(dbType){
+    const type = dbType === 'decoder' ? 'decoder' : 'indexer';
+    const tables = new Set(getReplicatedTables(type));
+    if(type === 'indexer'){
+        for(const table of lifecycle.tablesWhere(row => row.replication === 'snapshot')) tables.add(table);
+    }
+    return [...tables];
+}
+
 // Keep the sparse journals that repair infra roots on forward apply or rollback.
 // This sync-only list avoids adding replication policy to the byte-twinned indexer
 // lifecycle registry, while making the repair dependency explicit at the filter.
@@ -336,6 +348,7 @@ function lookupCursorColumn(table){
 }
 
 module.exports = {
-    getTopology, getReplicatedTables, getInfraTables, missingReplicatedTables, lookupCursorColumn,
+    getTopology, getReplicatedTables, getSchemaHealingTables, getInfraTables,
+    missingReplicatedTables, lookupCursorColumn,
     contentParityPlan, contentParityExclusions, OPERATIONAL_LOG_TABLES
 };

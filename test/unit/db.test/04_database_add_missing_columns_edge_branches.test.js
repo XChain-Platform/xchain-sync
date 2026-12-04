@@ -63,6 +63,35 @@ describe('Database.addMissingColumns(): edge branches', function () {
         assert.ok(alterCalled);
         assert.ok(console.error.called);
     });
+
+});
+
+describe('Database.addMissingColumns(): required columns', function () {
+    let db;
+    beforeEach(function () { silenceConsole(); db = makeDb(); });
+    afterEach(async function () { sinon.restore(); await db.close(); });
+
+    it('refuses a required column without a default before ALTER TABLE', async function () {
+        let ddl = [
+            'CREATE TABLE `blocks` (',
+            "  `forced` bigint NOT NULL COMMENT 'DEFAULT is intentionally absent'",
+            ') ENGINE=InnoDB'
+        ].join('\n');
+        sinon.stub(db, 'doQuery').resolves([]);
+        sinon.stub(db, 'doQueryStrict').resolves([]);
+        let added = await db.addMissingColumns('blocks', ddl);
+        assert.strictEqual(added, 0);
+        assert.strictEqual(db.doQueryStrict.called, false, 'unsafe ALTER must not execute');
+        assert.ok(console.warn.called);
+    });
+
+    it('reads DEFAULT as a collation or charset name, not as a column default', async function () {
+        let ddl = 'CREATE TABLE `blocks` (\n  `forced` varchar(10) COLLATE default NOT NULL\n) ENGINE=InnoDB';
+        sinon.stub(db, 'doQuery').resolves([]);
+        sinon.stub(db, 'doQueryStrict').resolves([]);
+        assert.strictEqual(await db.addMissingColumns('blocks', ddl), 0);
+        assert.strictEqual(db.doQueryStrict.called, false, 'a required column must not reach ALTER TABLE');
+    });
 });
 
 

@@ -9,7 +9,9 @@
 // contact legal@dankest.llc.
 
 const assert = require('assert');
-const { getTopology, getReplicatedTables, getInfraTables } = require('../../src/schema/replicated_tables');
+const {
+    getTopology, getReplicatedTables, getSchemaHealingTables, getInfraTables
+} = require('../../src/schema/replicated_tables');
 
 function assertIndexerInfraCoverage(tables){
     const infra = getInfraTables('indexer');
@@ -144,6 +146,21 @@ describe('replicatedTables', function(){
                             'transactions'];
             assert.deepStrictEqual(getReplicatedTables('decoder').slice().sort(), expected,
                 'decoder replicated set changed: update this pin only for a deliberate topology change');
+        });
+    });
+});
+
+describe('replicatedTables', function(){
+
+    describe('getSchemaHealingTables', function(){
+        it('includes every replicated channel but excludes node-local tables', function(){
+            const indexer = getSchemaHealingTables('indexer');
+            for(const table of ['blocks', 'balances', 'merkle_epochs', 'state_tree_nodes'])
+                assert.ok(indexer.includes(table), 'missing schema-heal table ' + table);
+            for(const table of ['sync_halt', 'sync_state', 'icons', 'state_tree_roots'])
+                assert.ok(!indexer.includes(table), 'local table reached schema healing: ' + table);
+            assert.deepStrictEqual(getSchemaHealingTables('decoder').slice().sort(),
+                getReplicatedTables('decoder').slice().sort());
         });
     });
 });

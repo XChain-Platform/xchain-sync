@@ -67,26 +67,26 @@ function installDoQuery(db, policy){
 // state.db and state.sync are rebuilt by the describe's beforeEach.
 function registerFixpointCases(state){
     it('resolves FK ordering across passes without halting', async function(){
-        // B is listed before A but depends on A, so B fails until A exists.
+        // transactions is listed before blocks but depends on blocks, so it fails until the blocks table exists.
         sinon.stub(axios, 'get').resolves({ data: { tables: {
-            B: 'CREATE TABLE `B` (id INT)',
-            A: 'CREATE TABLE `A` (id INT)'
+            transactions: 'CREATE TABLE `transactions` (id INT)',
+            blocks: 'CREATE TABLE `blocks` (id INT)'
         }}});
         const created = installDoQuery(state.db, (table, have) => {
-            if(table === 'B' && !have.has('A')){ const e = new Error('FK'); e.errno = 1215; return e; }
+            if(table === 'transactions' && !have.has('blocks')){ const e = new Error('FK'); e.errno = 1215; return e; }
             return 'ok';
         });
 
         await state.sync.fetchAndApplySchema('http://a:3006');
 
-        assert.ok(created.has('A') && created.has('B'), 'both tables created');
+        assert.ok(created.has('blocks') && created.has('transactions'), 'both tables created');
         assert.strictEqual(state.sync.isHalted(), false, 'ordering miss must not halt');
         assert.ok(state.db.recordHalt.notCalled, 'no durable halt for an ordering miss');
     });
 
     it('records a durable halt when a genuine DDL fault survives the fixpoint', async function(){
         sinon.stub(axios, 'get').resolves({ data: { tables: {
-            C: 'CREATE TABLE `C` (id INT)'
+            blocks: 'CREATE TABLE `blocks` (id INT)'
         }}});
         installDoQuery(state.db, () => { const e = new Error('access denied'); e.errno = 1142; return e; });
 
@@ -95,7 +95,7 @@ function registerFixpointCases(state){
         assert.strictEqual(state.sync.isHalted(), true, 'genuine fault must halt');
         const info = state.sync.getHaltInfo();
         assert.strictEqual(info.reason, 'schema-apply-failed');
-        assert.deepStrictEqual(info.mismatches, [{ table: 'C', errno: 1142, message: 'access denied' }]);
+        assert.deepStrictEqual(info.mismatches, [{ table: 'blocks', errno: 1142, message: 'access denied' }]);
         assert.ok(state.db.recordHalt.calledOnce, 'halt persisted via recordHalt');
         assert.strictEqual(state.db.recordHalt.firstCall.args[2], 'schema-apply-failed');
     });
@@ -145,7 +145,7 @@ function registerHaltPathCases(state){
 
     it('aborts the bootstrap round once a schema halt is recorded', async function(){
         sinon.stub(axios, 'get').resolves({ data: { tables: {
-            C: 'CREATE TABLE `C` (id INT)'
+            blocks: 'CREATE TABLE `blocks` (id INT)'
         }}});
         installDoQuery(state.db, () => { const e = new Error('disk full'); e.errno = 1021; return e; });
         state.sync.sources = ['http://a:3006'];
@@ -153,6 +153,53 @@ function registerHaltPathCases(state){
         const ok = await state.sync.bootstrapRotateSources();
         assert.strictEqual(ok, false, 'round returns false (does not proceed to snapshot download)');
         assert.strictEqual(state.sync.isHalted(), true);
+    });
+}
+
+function registerControlTableCases(state){
+    it('refuses CREATE healing for a replica-local control table', async function(){
+        sinon.stub(axios, 'get').resolves({ data: { tables: {
+            sync_halt: 'CREATE TABLE `sync_halt` (`id` bigint NOT NULL DEFAULT 0)'
+        }}});
+        await state.sync.fetchAndApplySchema('http://a:3006');
+        assert.strictEqual(state.db.doQuery.called, false, 'control-table CREATE must not reach the database');
+        assert.strictEqual(state.sync._sourceTables.has('sync_halt'), false);
+        assert.strictEqual(state.sync.isHalted(), false);
+    });
+
+    it('refuses ALTER healing for a replica-local control table', async function(){
+        sinon.stub(axios, 'get').resolves({ data: { tables: {
+            sync_state: 'CREATE TABLE `sync_state` (`forced` bigint NOT NULL DEFAULT 0)'
+        }}});
+        state.db.doQuery.resolves([{ ok: 1 }]);
+        await state.sync.fetchAndApplySchema('http://a:3006');
+        assert.strictEqual(state.db.addMissingColumns.called, false,
+            'control-table ALTER must not reach the database');
+        assert.strictEqual(state.sync._sourceTables.has('sync_state'), false);
+        assert.strictEqual(state.sync.isHalted(), false);
+    });
+}
+
+function registerRebuiltDdlCases(state){
+    it('executes the CREATE rebuilt from parsed tokens, never the remote text', async function(){
+        sinon.stub(axios, 'get').resolves({ data: { tables: {
+            balances: 'CREATE TABLE `balances` ( /* remote */ `id` int COMMENT "n" -- tail\n)'
+        }}});
+        installDoQuery(state.db, () => 'ok');
+        await state.sync.fetchAndApplySchema('http://a:3006');
+        const creates = state.db.doQuery.getCalls().map(c => c.args[0]).filter(sql => /^CREATE TABLE/.test(sql));
+        assert.deepStrictEqual(creates, ["CREATE TABLE `balances` (\n  `id` int COMMENT 'n'\n)"]);
+    });
+
+    it('refuses the backslash-escaped CREATE SELECT payload before any query', async function(){
+        const bs = String.fromCharCode(92);
+        sinon.stub(axios, 'get').resolves({ data: { tables: {
+            balances: "CREATE TABLE `balances` (`id` int COMMENT 'a" + bs + "'') SELECT * FROM `sync_state` #'"
+        }}});
+        installDoQuery(state.db, () => 'ok');
+        await state.sync.fetchAndApplySchema('http://a:3006');
+        assert.strictEqual(state.db.doQuery.called, false, 'the payload must not reach the database');
+        assert.strictEqual(state.sync.isHalted(), false);
     });
 }
 
@@ -168,4 +215,6 @@ describe('ClientSync.fetchAndApplySchema multi-pass + fail-closed halt', functio
 
     registerFixpointCases(state);
     registerHaltPathCases(state);
+    registerControlTableCases(state);
+    registerRebuiltDdlCases(state);
 });

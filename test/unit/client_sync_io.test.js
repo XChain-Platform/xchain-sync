@@ -80,7 +80,7 @@ function schemaAndSnapshotGroup1(){
     it('creates a table that does not yet exist', async function(){
         let getStub = sinon.stub(axios, 'get');
         getStub.resolves({ data: {
-            tables: { goodtable: 'CREATE TABLE `goodtable` (id int)' }
+            tables: { blocks: 'CREATE TABLE `blocks` (id int)' }
         }});
         // information_schema check returns [] → table absent
         db.doQuery.onFirstCall().resolves([]);
@@ -95,10 +95,10 @@ function schemaAndSnapshotGroup1(){
 
     it('calls addMissingColumns when table already exists', async function(){
         sinon.stub(axios, 'get').resolves({ data: {
-            tables: { goodtable: 'CREATE TABLE `goodtable` (id int)' }
+            tables: { blocks: 'CREATE TABLE `blocks` (id int)' }
         }});
         // info_schema returns a row → table exists
-        db.doQuery.onFirstCall().resolves([{ TABLE_NAME: 'goodtable' }]);
+        db.doQuery.onFirstCall().resolves([{ TABLE_NAME: 'blocks' }]);
 
         await sync.fetchAndApplySchema('http://src1:3006');
 
@@ -107,7 +107,7 @@ function schemaAndSnapshotGroup1(){
 
     it('skips table with empty/falsy createSql', async function(){
         sinon.stub(axios, 'get').resolves({ data: {
-            tables: { emptytable: '' }
+            tables: { blocks: '' }
         }});
 
         await sync.fetchAndApplySchema('http://src1:3006');
@@ -121,7 +121,7 @@ function schemaAndSnapshotGroup2(){
         sinon.stub(axios, 'get').resolves({ data: {
             tables: {
                 'bad-name':  'CREATE TABLE `bad-name` (id int)',
-                validtable:  'CREATE TABLE `validtable` (id int)'
+                blocks:      'CREATE TABLE `blocks` (id int)'
             }
         }});
         db.doQuery.resolves([]);
@@ -131,15 +131,15 @@ function schemaAndSnapshotGroup2(){
         let errorCalls = console.error.getCalls().map(c => c.args[0]);
         assert.ok(errorCalls.some(m => m && m.indexOf('Rejected table name') !== -1),
             'should log rejected table name');
-        // validtable still processed: info_schema + CREATE TABLE
+        // blocks still processed: info_schema + CREATE TABLE
         assert.ok(db.doQuery.called, 'valid table should still be processed');
     });
 
     it('rejects invalid DDL (not CREATE TABLE) and continues', async function(){
         sinon.stub(axios, 'get').resolves({ data: {
             tables: {
-                droptable: 'DROP TABLE foo',
-                good:      'CREATE TABLE `good` (id int)'
+                transactions: 'DROP TABLE foo',
+                blocks:       'CREATE TABLE `blocks` (id int)'
             }
         }});
         db.doQuery.resolves([]);
@@ -156,22 +156,22 @@ function schemaAndSnapshotGroup3(){
     it('records validated source table names for replica-gap checks', async function(){
         sinon.stub(axios, 'get').resolves({ data: {
             tables: {
-                goodtable: 'CREATE TABLE `goodtable` (id int)',
-                emptytable: '',
+                blocks: 'CREATE TABLE `blocks` (id int)',
+                transactions: '',
                 'bad-name': 'CREATE TABLE `bad-name` (id int)'
             }
         }});
         db.doQuery.resolves([]);
         await sync.fetchAndApplySchema('http://src1:3006');
 
-        assert.deepStrictEqual(sync._sourceTables, new Set(['goodtable', 'emptytable']));
+        assert.deepStrictEqual(sync._sourceTables, new Set(['blocks', 'transactions']));
     });
 
     it('swallows per-table doQuery error and continues', async function(){
         sinon.stub(axios, 'get').resolves({ data: {
             tables: {
-                t1: 'CREATE TABLE `t1` (id int)',
-                t2: 'CREATE TABLE `t2` (id int)'
+                transactions: 'CREATE TABLE `transactions` (id int)',
+                blocks: 'CREATE TABLE `blocks` (id int)'
             }
         }});
         // First table: info_schema check rejects

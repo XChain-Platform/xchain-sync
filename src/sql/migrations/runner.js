@@ -93,6 +93,11 @@ module.exports = {
                 logger.warn('Could not extract definition for column ' + col + ' on ' + tableName + '; skipping (manual schema change may be required)');
                 continue;
             }
+            if(validation.isRequiredColumnWithoutDefault(def)){
+                logger.warn('Refusing required column ' + col + ' without a default on ' + tableName +
+                    '; skipping (manual schema change is required)');
+                continue;
+            }
             const actions = ['ADD COLUMN ' + def];
             if(validation.isAutoIncrementDefinition(def))
                 actions.push(await this.autoIncrementKeyAction(tableName, col, sourceDdl));

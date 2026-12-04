@@ -46,6 +46,7 @@ const catchUpAnchorGrace = require('./catch_up_anchor_grace');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { retroactiveCapBlocks, admitRetroactiveRewind } = require('./retroactive_admission');
 const replicatedTables = require('../schema/replicated_tables');
+const { parseCreateTableDdl } = require('../schema/create_table_ddl');
 const tableLifecycle = require('../table_lifecycle');
 const { isSchemaGapError } = require('../db/tables/schema_gap');
 const { SCHEMA_VERSION } = require('../schema/version');
@@ -1390,6 +1391,7 @@ class ClientSync {
     collectSchemaTables(tables){
         let sourceTables = new Set();
         let pending = [];
+        const allowed = new Set(replicatedTables.getSchemaHealingTables(this.dbType));
         for(let tableName in tables){
             let createSql = tables[tableName];
             let idCheck = validation.validateIdentifier(tableName);
@@ -1397,14 +1399,20 @@ class ClientSync {
                 getLogger().error('Rejected table name from schema: ' + tableName + ' (' + idCheck.reason + ')');
                 continue;
             }
+            if(!allowed.has(tableName)){
+                getLogger().error('Rejected non-replicated table from schema: ' + tableName);
+                continue;
+            }
             sourceTables.add(tableName);
             if(!createSql) continue;
             let ddlCheck = validation.validateCreateTableDdl(createSql, tableName);
+            // Execute the statement rebuilt from parsed tokens, never the remote text.
+            if(ddlCheck.valid) ddlCheck = parseCreateTableDdl(createSql, tableName, allowed);
             if(!ddlCheck.valid){
                 getLogger().error('Rejected DDL for table ' + tableName + ': ' + ddlCheck.reason);
                 continue;
             }
-            pending.push({ tableName, createSql });
+            pending.push({ tableName, createSql: ddlCheck.sql });
         }
         this._sourceTables = sourceTables;
         return pending;

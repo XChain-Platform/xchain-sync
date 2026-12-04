@@ -42,6 +42,7 @@ const TransparencyLog = require('./server/transparency_log');
 const { createApiKeyMiddleware, safeEqual } = require('./http/middleware');
 const { createShutdown, createSyncDrain } = require('./http/shutdown');
 const { getReplicatedTables, missingReplicatedTables } = require('./schema/replicated_tables');
+const { isSchemaGapError } = require('./db/tables/schema_gap');
 const coins       = require('./coins');
 const { coinTicker } = require('./consensus-constants');
 
@@ -928,6 +929,7 @@ function createApp(syncService, cfg, app = express()){
             if(!rows || !rows.length) return res.status(404).json({ error: 'No checkpoints', code: 'NOT_FOUND' });
             res.json(serializeCheckpoint(rows[0]));
         } catch(e){
+            if(isSchemaGapError(e)) return res.status(404).json({ error: 'No checkpoints', code: 'NOT_FOUND' });
             console.error('[API error] /checkpoint/.../latest:', e);
             res.status(500).json({ error: 'Internal server error', code: 'INTERNAL_ERROR' });
         }
@@ -964,6 +966,7 @@ function createApp(syncService, cfg, app = express()){
             let rows = await db.findCheckpointsInRange(...checkpointScope(chain, network), from, to, CHECKPOINT_RANGE_LIMIT);
             res.json({ checkpoints: (rows || []).map(serializeCheckpoint) });
         } catch(e){
+            if(isSchemaGapError(e)) return res.json({ checkpoints: [] });
             console.error('[API error] /checkpoint/.../range:', e);
             res.status(500).json({ error: 'Internal server error', code: 'INTERNAL_ERROR' });
         }
@@ -984,6 +987,7 @@ function createApp(syncService, cfg, app = express()){
             if(!rows || !rows.length) return res.status(404).json({ error: 'No checkpoint at that height', code: 'NOT_FOUND' });
             res.json(serializeCheckpoint(rows[0]));
         } catch(e){
+            if(isSchemaGapError(e)) return res.status(404).json({ error: 'No checkpoint at that height', code: 'NOT_FOUND' });
             console.error('[API error] /checkpoint/:dbType/:chain/:network/:height:', e);
             res.status(500).json({ error: 'Internal server error', code: 'INTERNAL_ERROR' });
         }
