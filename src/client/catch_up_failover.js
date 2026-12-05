@@ -34,20 +34,30 @@ const { getLogger } = require('../observability');
 
 const SNAPSHOT_BODY_CORRUPT = 'ERR_SNAPSHOT_BODY_CORRUPT';
 
+function isContentLengthOverflow(error){
+    if(!error) return false;
+    return error.code === 'ERR_FR_MAX_CONTENT_LENGTH_EXCEEDED' ||
+           !!(error.message && error.message.includes('maxContentLength'));
+}
+
 // Local database, apply and schema faults carry none of these shapes, so they
 // keep their own handling and never move the pass to another source.
 function isSourceRefusal(error){
     if(!error) return false;
     if(error.response && Number.isInteger(error.response.status)) return true;
-    return error.isAxiosError === true || error.code === SNAPSHOT_BODY_CORRUPT;
+    return error.isAxiosError === true || error.code === SNAPSHOT_BODY_CORRUPT ||
+        isContentLengthOverflow(error);
 }
 
 function refusalText(error){
     if(error.response && Number.isInteger(error.response.status)) return 'HTTP ' + error.response.status;
+    if(isContentLengthOverflow(error)) return 'response exceeded SNAPSHOT_MAX_CONTENT';
     return error.code || error.message || util.format(error);
 }
 
 module.exports = {
+
+    isContentLengthOverflow,
 
     // Builds the error for a snapshot or lookup body that does not parse, tagged so
     // a catch-up pass treats it as the source's fault.

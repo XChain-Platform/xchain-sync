@@ -145,11 +145,13 @@ function registerBoundaryTests(){
             { isAxiosError: true, code: 'ERR_FR_MAX_CONTENT_LENGTH_EXCEEDED' });
         const download = stubDownloads(sync, new Map([[A, overflow]]));
         const fallback = sinon.stub(sync, 'handleCatchUpContentLengthOverflow').resolves();
+        const apply = stubApply(sync);
 
         await sync.runIncrementalCatchUp();
 
-        assert.strictEqual(download.callCount, 1);
-        assert.strictEqual(fallback.calledOnce, true);
+        assert.deepStrictEqual(download.getCalls().map(c => c.args[0]), [A, B]);
+        assert.strictEqual(apply.firstCall.args[0], B);
+        assert.strictEqual(fallback.called, false);
 
         const lookup = makeSync();
         lookup._sourceLastReportedTip.set(1, 150);
@@ -157,11 +159,13 @@ function registerBoundaryTests(){
         sinon.stub(lookup, 'isLookupPageOverflow').callsFake(e => e === pageError);
         const halt = sinon.stub(lookup, 'haltOnLookupPageTooLarge').resolves();
         const pageDownload = stubDownloads(lookup, new Map([[A, pageError]]));
+        const pageApply = stubApply(lookup);
 
         await lookup.runIncrementalCatchUp();
 
-        assert.strictEqual(pageDownload.callCount, 1);
-        assert.strictEqual(halt.calledOnceWith(A, pageError), true);
+        assert.deepStrictEqual(pageDownload.getCalls().map(c => c.args[0]), [A, B]);
+        assert.strictEqual(pageApply.firstCall.args[0], B);
+        assert.strictEqual(halt.called, false);
     });
 
     it('never fails over to an evicted source', async function(){
@@ -189,6 +193,63 @@ function registerBoundaryTests(){
 
         assert.strictEqual(run.callCount, 1);
         assert.strictEqual(download.called, false);
+    });
+}
+
+function registerOverflowFailoverTests(){
+    it('fails over on an overflow error that axios did not tag', async function(){
+        const sync = makeSync();
+        sync._sourceLastReportedTip.set(1, 150);
+        const overflow = Object.assign(new Error('maxContentLength size of 1024 exceeded'),
+            { code: 'ERR_FR_MAX_CONTENT_LENGTH_EXCEEDED' });
+        const download = stubDownloads(sync, new Map([[A, overflow]]));
+        stubApply(sync);
+
+        await sync.runIncrementalCatchUp();
+
+        assert.deepStrictEqual(download.getCalls().map(c => c.args[0]), [A, B]);
+        assert.strictEqual(sync.lastAppliedBlock, 150);
+    });
+
+    it('records every overflowing source when peer failover is exhausted', async function(){
+        const sync = makeSync();
+        sync._truncatedDepth = 20;
+        sync._sourceLastReportedTip.set(1, 150);
+        const overflow = Object.assign(new Error('maxContentLength size of 1024 exceeded'),
+            { code: 'ERR_FR_MAX_CONTENT_LENGTH_EXCEEDED' });
+        const download = stubDownloads(sync, new Map([[A, overflow], [B, overflow]]));
+        sinon.stub(sync, 'persistHalt').resolves();
+
+        await sync.runIncrementalCatchUp();
+
+        assert.deepStrictEqual(download.getCalls().map(c => c.args[0]), [A, B]);
+        assert.deepStrictEqual(sync._halted.sources, [A, B]);
+        assert.strictEqual(sync._halted.reason, 'catch-up-too-large');
+    });
+
+    it('fails over when a tail lookup page exceeds the response limit', async function(){
+        const sync = makeSync();
+        sync._truncatedDepth = 20;
+        sync._verifiedTip = 90;
+        sync._sourceLastReportedTip.set(1, 150);
+        sinon.stub(sync, 'tracksVerifiedTip').returns(true);
+        const overflow = Object.assign(new Error('maxContentLength size of 1024 exceeded'), {
+            code: 'ERR_FR_MAX_CONTENT_LENGTH_EXCEEDED',
+            lookupPageOverflow: { table: 'index_transactions', afterId: 4, pageSize: 1000 }
+        });
+        const paged = sinon.stub(sync, 'syncLookupTablesPaged').callsFake(async source => {
+            if(source === A) throw overflow;
+            return true;
+        });
+        const halt = sinon.stub(sync, 'haltOnLookupPageTooLarge').resolves();
+        const download = stubDownloads(sync, new Map());
+        stubApply(sync);
+
+        await sync.runIncrementalCatchUp();
+
+        assert.deepStrictEqual(paged.getCalls().map(c => c.args[0]), [A, B]);
+        assert.deepStrictEqual(download.getCalls().map(c => c.args[0]), [B]);
+        assert.strictEqual(halt.called, false);
     });
 }
 
@@ -248,5 +309,6 @@ describe('ClientSync: catch-up source failover @regression', function(){
 
     registerRefusalTests();
     registerBoundaryTests();
+    registerOverflowFailoverTests();
     registerPathTests();
 });

@@ -666,9 +666,20 @@ function addCheckpointConfig(config){
     config['CHECKPOINT_FRESHNESS_STRICT'] = (process.env.CHECKPOINT_FRESHNESS_STRICT || '').toLowerCase() === 'true';
 }
 
+function addClientQueueLimitsConfig(config){
+    // Bound parsed messages waiting behind the serialized client event handler.
+    // Keep the byte budget large enough for one valid maximum-size message.
+    const pendingBytesDefault = Math.max(16777216, 4 * config['WS_MAX_PAYLOAD']);
+    config['WS_MAX_PENDING_BYTES_PER_SOURCE'] = Math.max(config['WS_MAX_PAYLOAD'],
+        parseIntMin1(process.env.WS_MAX_PENDING_BYTES_PER_SOURCE, pendingBytesDefault));
+    config['WS_MAX_PENDING_EVENTS_PER_SOURCE'] = parseIntMin1(
+        process.env.WS_MAX_PENDING_EVENTS_PER_SOURCE, 1000);
+}
+
 function addClientLimitsConfig(config){
     // Security: WebSocket max incoming message size in bytes (default 1 MB)
     config['WS_MAX_PAYLOAD'] = parseIntMin1(process.env.WS_MAX_PAYLOAD, 1048576);
+    addClientQueueLimitsConfig(config);
 
     // Security: Max HTTP response size for snapshot downloads in bytes (default 512 MB)
     config['SNAPSHOT_MAX_CONTENT'] = parseIntMin1(process.env.SNAPSHOT_MAX_CONTENT, 536870912);

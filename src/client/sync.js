@@ -87,6 +87,29 @@ const SCHEMA_TRANSIENT_MAX_RETRIES = 3;
 const SCHEMA_TRANSIENT_BASE_MS = 2000;
 const CHECKPOINT_FETCH_FAILED = Symbol('checkpoint-fetch-failed');
 const DEFAULT_SNAPSHOT_MAX_CONTENT = 536870912;
+const DISPENSERS_MAX_PAGES = 1000;
+
+function positiveSafeInteger(value, fallback){
+    return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function decodedBodyLength(body){
+    return Buffer.isBuffer(body) ? body.length : Buffer.byteLength(String(body));
+}
+
+function nextDispenserCursor(page, previousTx, previousAddr, source){
+    if(page.max_tx === undefined || page.max_tx === null ||
+       page.max_addr === undefined || page.max_addr === null)
+        throw new Error('Dispensers paging from ' + source + ' returned no cursor');
+    const tx = Number(page.max_tx);
+    const addr = Number(page.max_addr);
+    if(!Number.isSafeInteger(tx) || tx < 0 || !Number.isSafeInteger(addr) || addr < 0)
+        throw new Error('Dispensers paging from ' + source + ' returned an invalid cursor');
+    if(previousTx !== null && !(tx > previousTx || (tx === previousTx && addr > previousAddr)))
+        throw new Error('Dispensers paging from ' + source + ' made no cursor progress past ' +
+            previousTx + '/' + previousAddr);
+    return { tx, addr };
+}
 
 function decodeSnapshotBody(body, maxBytes, source){
     if(!Buffer.isBuffer(body) || body.length < 2 || body[0] !== 0x1f || body[1] !== 0x8b)
@@ -503,6 +526,8 @@ class ClientSync {
         this._streamWatchdogs = new Map();
         this._sourceLastWsEventAt = new Map();
         this._sourceLastReportedTip = new Map();
+        this._wsPendingEventCount = new Map();
+        this._wsPendingBytes = new Map();
         this._sourcesNeedingRecovery = new Set();
         this._provenWsSources = new Set();
         this.lastAppliedBlock     = null;
@@ -1528,16 +1553,6 @@ class ClientSync {
         this.clearAllPendingReorgs();
     }
 
-    // True when a snapshot download aborted because the body outgrew the axios
-    // ceiling (SNAPSHOT_MAX_CONTENT). One definition for both the incremental
-    // fallback and the bootstrap halt, so the two can never disagree on what the
-    // size wall looks like.
-    isContentLengthOverflow(e){
-        if(!e) return false;
-        return e.code === 'ERR_FR_MAX_CONTENT_LENGTH_EXCEEDED' ||
-               !!(e.message && e.message.includes('maxContentLength'));
-    }
-
     isLookupPageOverflow(e){
         return !!(e && e.lookupPageOverflow);
     }
@@ -1599,7 +1614,7 @@ class ClientSync {
         this.clearAllPendingReorgs();
     }
 
-    async haltOnCatchUpTooLarge(source, sinceBlock, dbTip, cause){
+    async haltOnCatchUpTooLarge(source, sinceBlock, dbTip, cause, attempted){
         if(this._halted) return;
         let detail = [{
             limit_bytes: this.config['SNAPSHOT_MAX_CONTENT'] || null,
@@ -1609,7 +1624,8 @@ class ClientSync {
         }];
         this._halted = {
             blockIndex: dbTip, reason: 'catch-up-too-large',
-            mismatches: detail, sources: [source], at: new Date().toISOString()
+            mismatches: detail, sources: [...new Set([...(attempted || []), source])],
+            at: new Date().toISOString()
         };
         await this.persistHalt(this._halted);
         getLogger().error('================================================================');
@@ -2383,8 +2399,7 @@ class ClientSync {
             const paged = await this.syncLookupTablesPaged(source, { tip: committedTip }, guard);
             return paged === false ? 'moved' : 'ok';
         } catch(e){
-            if(attempted && !this.isLookupPageOverflow(e) &&
-               this.catchUpFailoverPeer(source, e, committedTip, attempted) !== null) throw e;
+            if(attempted && this.catchUpFailoverPeer(source, e, committedTip, attempted) !== null) throw e;
             if(this.isLookupPageOverflow(e)) await this.haltOnLookupPageTooLarge(source, e);
             else getLogger().warn(util.format('Lookup heal before verified-tail walk failed for ' +
                 this.chain + '/' + this.network + '/' + this.dbType + '; holding the replica:', e));
@@ -2779,7 +2794,7 @@ class ClientSync {
             reconciled ? null : new Set(['dispensers']));
     }
 
-    async handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip){
+    async handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip, attempted){
         if(this._truncatedDepth >= 1){
             if(this.incrementalCatchUpBlocked(sinceBlock)) return;
             let freshTip;
@@ -2789,11 +2804,11 @@ class ClientSync {
                 getLogger().error(util.format('Catch-up size fallback could not re-read the committed tip; halting:',
                     tipError));
                 await this.haltOnCatchUpTooLarge(source, sinceBlock,
-                    Number.isInteger(dbTip) ? dbTip : 0, error);
+                    Number.isInteger(dbTip) ? dbTip : 0, error, attempted);
                 return;
             }
             if(freshTip !== null){
-                await this.haltOnCatchUpTooLarge(source, sinceBlock, freshTip, error);
+                await this.haltOnCatchUpTooLarge(source, sinceBlock, freshTip, error, attempted);
                 return;
             }
             getLogger().warn('Incremental catch-up payload too large at sinceBlock ' + sinceBlock +
@@ -2813,12 +2828,17 @@ class ClientSync {
         // A deeply lagged replica cannot reduce an already oversized catch-up window
         // by retrying the identical request.
         if(this.isLookupPageOverflow(error)){
+            if(await this.failOverCatchUp(source, sinceBlock, error, dbTip,
+                refreshCurrentTip, attempted)) return;
             if(this.incrementalCatchUpBlocked(sinceBlock)) return;
             await this.haltOnLookupPageTooLarge(source, error);
             return;
         }
-        if(this.isContentLengthOverflow(error))
-            return this.handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip);
+        if(this.isContentLengthOverflow(error)){
+            if(await this.failOverCatchUp(source, sinceBlock, error, dbTip,
+                refreshCurrentTip, attempted)) return;
+            return this.handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip, attempted);
+        }
 
         // A source that refuses the pass must not hold back a replica that a peer
         // reports it can advance.
@@ -3991,8 +4011,10 @@ class ClientSync {
     // monotonic id; the decoder soft-expires then hard-purges rows), so a truncated
     // bootstrap never seeds it and an incremental catch-up lets it drift. The source
     // serves the whole table in one statement-consistent response (the has_more walk
-    // stays so a source that still pages completes too), then an atomic replace
-    // (ClientApplier.applyDispensersReplace) converges it. Decoder-only, best-effort:
+    // stays so a source that still pages completes too). Paging must advance a numeric
+    // cursor and stays within one response-size budget and a fixed page count. Every
+    // bound throws because returning a partial dump would delete unfetched rows. The
+    // atomic replace (ClientApplier.applyDispensersReplace) converges it. Decoder-only, best-effort:
     // any fetch/parse failure aborts WITHOUT touching the local table. Every page is
     // checked against SCHEMA_VERSION like the lookup-page and snapshot channels, so a
     // code-version mismatch aborts before the replace (the status-tick caller has no
@@ -4015,7 +4037,10 @@ class ClientSync {
     async fetchDispensersDump(source, expected){
         let all = [], afterTx = null, afterAddr = null;
         let anchor = { mode: null, height: null, hash: null };
-        for(let guard = 0; guard < 1000000; guard++){
+        let totalBytes = 0, complete = false;
+        const maxBytes = positiveSafeInteger(
+            this.config['SNAPSHOT_MAX_CONTENT'], DEFAULT_SNAPSHOT_MAX_CONTENT);
+        for(let pageNumber = 0; pageNumber < DISPENSERS_MAX_PAGES; pageNumber++){
             let url = source + '/snapshot-dispensers/' + this.dbType + '/' + this.chain + '/' + this.network +
                 (afterTx !== null ? '?after_tx=' + afterTx + '&after_addr=' + afterAddr : '');
             let response = await axios.get(url, { headers: ClientSync.prototype.upstreamHeaders.call(this),
@@ -4023,6 +4048,10 @@ class ClientSync {
                 maxContentLength: this.config['SNAPSHOT_MAX_CONTENT'] });
             let jsonStr = decodeSnapshotBody(response.data,
                 this.config['SNAPSHOT_MAX_CONTENT'], source);
+            totalBytes += decodedBodyLength(jsonStr);
+            if(totalBytes > maxBytes)
+                throw new Error('Dispensers paging from ' + source + ' exceeded ' +
+                    maxBytes + ' decoded bytes in total');
             let page = JSON.parse(jsonStr.toString());
             if(page.schema_version !== expected)
                 throw new Error('Dispensers page schema mismatch: server=' +
@@ -4030,9 +4059,17 @@ class ClientSync {
             anchor = ClientSync.prototype.dispenserPageAnchor.call(this, anchor, page);
             let rows = Array.isArray(page.rows) ? page.rows : [];
             for(let row of rows) all.push(row);
-            if(!page.has_more || rows.length === 0) break;
-            afterTx = page.max_tx; afterAddr = page.max_addr;
+            if(!page.has_more || rows.length === 0){
+                complete = true;
+                break;
+            }
+            const next = nextDispenserCursor(page, afterTx, afterAddr, source);
+            afterTx = next.tx;
+            afterAddr = next.addr;
         }
+        if(!complete)
+            throw new Error('Dispensers paging from ' + source + ' exceeded ' +
+                DISPENSERS_MAX_PAGES + ' pages');
         return { all, anchor };
     }
 
@@ -4193,6 +4230,52 @@ class ClientSync {
         this.armStreamWatchdog(source, sourceIndex, ws);
     }
 
+    reserveWebSocketEvent(sourceIndex, bytes){
+        const maxPayload = positiveSafeInteger(this.config['WS_MAX_PAYLOAD'], 1048576);
+        const maxBytes = Math.max(maxPayload, positiveSafeInteger(
+            this.config['WS_MAX_PENDING_BYTES_PER_SOURCE'], Math.max(16777216, 4 * maxPayload)));
+        const maxEvents = positiveSafeInteger(this.config['WS_MAX_PENDING_EVENTS_PER_SOURCE'], 1000);
+        const events = (this._wsPendingEventCount.get(sourceIndex) || 0) + 1;
+        const pendingBytes = (this._wsPendingBytes.get(sourceIndex) || 0) + bytes;
+        const reservation = { accepted: events <= maxEvents && pendingBytes <= maxBytes,
+            events, bytes: pendingBytes, maxEvents, maxBytes };
+        if(!reservation.accepted) return reservation;
+        this._wsPendingEventCount.set(sourceIndex, events);
+        this._wsPendingBytes.set(sourceIndex, pendingBytes);
+        return reservation;
+    }
+
+    releaseWebSocketEvent(sourceIndex, bytes){
+        const events = Math.max(0, (this._wsPendingEventCount.get(sourceIndex) || 0) - 1);
+        const pendingBytes = Math.max(0, (this._wsPendingBytes.get(sourceIndex) || 0) - bytes);
+        if(events === 0 && pendingBytes === 0){
+            this._wsPendingEventCount.delete(sourceIndex);
+            this._wsPendingBytes.delete(sourceIndex);
+            return;
+        }
+        this._wsPendingEventCount.set(sourceIndex, events);
+        this._wsPendingBytes.set(sourceIndex, pendingBytes);
+    }
+
+    disconnectWebSocketForRecovery(source, sourceIndex, ws){
+        this.markSourceNeedsRecovery(sourceIndex);
+        this._upstreamStatus.delete(sourceIndex);
+        this.clearStreamWatchdog(sourceIndex);
+        if(!ws || this.wsConns[sourceIndex] === ws) this.wsConns[sourceIndex] = null;
+        try {
+            if(ws && typeof ws.terminate === 'function') ws.terminate();
+            else if(ws) ws.close();
+        } catch(e){ /* best-effort */ }
+        this.scheduleReconnect(source, sourceIndex);
+    }
+
+    queueWebSocketEvent(event, sourceIndex, bytes){
+        this._wsEventChain = (this._wsEventChain || Promise.resolve())
+            .then(() => this.handleEvent(event, sourceIndex))
+            .catch(e => this.handleWsChainError(e))
+            .finally(() => this.releaseWebSocketEvent(sourceIndex, bytes));
+    }
+
     handleWebSocketMessage(data, source, sourceIndex, ws){
         if(ws && this.wsConns[sourceIndex] !== ws) return;
         // A socket closing after eviction must not refresh liveness or tip state.
@@ -4209,6 +4292,16 @@ class ClientSync {
             }
         } catch(e){
             getLogger().error(util.format('Error parsing WebSocket message:', e));
+            return;
+        }
+        const bytes = Buffer.isBuffer(data) ? data.length : Buffer.byteLength(String(data));
+        const reservation = this.reserveWebSocketEvent(sourceIndex, bytes);
+        if(!reservation.accepted){
+            getLogger().warn('WebSocket event queue from ' + source + ' exceeded its per-source limit for ' +
+                this.chain + '/' + this.network + '/' + this.dbType + ': ' + reservation.events + '/' +
+                reservation.maxEvents + ' events and ' + reservation.bytes + '/' + reservation.maxBytes +
+                ' bytes; disconnecting and recovering by catch-up');
+            this.disconnectWebSocketForRecovery(source, sourceIndex, ws);
             return;
         }
         if(!this._provenWsSources.has(sourceIndex)){
@@ -4237,9 +4330,7 @@ class ClientSync {
             this._sourceLastReportedTip.set(sourceIndex, reportedTip);
         this.resetStaleChecks(sourceIndex);
         this.armStreamWatchdog(source, sourceIndex, ws);
-        this._wsEventChain = (this._wsEventChain || Promise.resolve())
-            .then(() => this.handleEvent(event, sourceIndex))
-            .catch(e => this.handleWsChainError(e));
+        this.queueWebSocketEvent(event, sourceIndex, bytes);
     }
 
     handleWebSocketClose(source, sourceIndex, ws){
@@ -4366,14 +4457,7 @@ class ClientSync {
         getLogger().warn('WebSocket stream from ' + source + ' has produced no sync event for ' +
             staleMs + 'ms while its source tip advanced from ' + reportedTip + ' to ' + sourceTip +
             '; reconnecting ' + this.chain + '/' + this.network + '/' + this.dbType);
-        this.markSourceNeedsRecovery(sourceIndex);
-        this._upstreamStatus.delete(sourceIndex);
-        if(!ws || this.wsConns[sourceIndex] === ws) this.wsConns[sourceIndex] = null;
-        try {
-            if(ws && typeof ws.terminate === 'function') ws.terminate();
-            else if(ws) ws.close();
-        } catch(e){ /* best-effort */ }
-        this.scheduleReconnect(source, sourceIndex);
+        this.disconnectWebSocketForRecovery(source, sourceIndex, ws);
     }
 
     // Guard on _stopping rather than running: catch-up deliberately runs before start()

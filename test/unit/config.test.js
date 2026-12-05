@@ -17,6 +17,8 @@ const ENV_KEYS = [
     'SNAPSHOT_RATE_FULL', 'SNAPSHOT_RATE_INCR', 'SYNC_SOURCES',
     'VERIFY_HASHES', 'REPLICA_DB_HOST', 'REPLICA_DB_PORT',
     'REPLICA_DB_USER', 'REPLICA_DB_PASS', 'REPLICA_DB_READONLY', 'SYNC_EXCLUDE',
+    'WS_MAX_PAYLOAD', 'WS_MAX_PENDING_BYTES_PER_SOURCE',
+    'WS_MAX_PENDING_EVENTS_PER_SOURCE',
     'SYNC_META_RETENTION_BLOCKS',
     'SYNC_BOOTSTRAP_DEPTH_DOGE_TESTNET', 'SYNC_BOOTSTRAP_DEPTH_BTC_MAINNET',
     'SYNC_BOOTSTRAP_DEPTH_BADKEY', 'SYNC_BOOTSTRAP_DEPTH_LTC_TESTNET',
@@ -146,6 +148,16 @@ describe('config', function(){
         });
         it('includes CLIENT_RECONNECT_DELAY', function(){
             assert.strictEqual(config.getConfig().CLIENT_RECONNECT_DELAY, 5000);
+        });
+        it('bounds pending WebSocket work per source by default', function(){
+            const cfg = config.getConfig();
+            assert.strictEqual(cfg.WS_MAX_PENDING_BYTES_PER_SOURCE, 16777216);
+            assert.strictEqual(cfg.WS_MAX_PENDING_EVENTS_PER_SOURCE, 1000);
+        });
+        it('never sets the pending byte limit below one valid message', function(){
+            process.env.WS_MAX_PAYLOAD = '4096';
+            process.env.WS_MAX_PENDING_BYTES_PER_SOURCE = '1024';
+            assert.strictEqual(config.getConfig().WS_MAX_PENDING_BYTES_PER_SOURCE, 4096);
         });
         it('includes HASH_CONFIRM_TIMEOUT', function(){
             assert.strictEqual(config.getConfig().HASH_CONFIRM_TIMEOUT, 5000);
