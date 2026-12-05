@@ -43,7 +43,7 @@ function createMockRollback(){
     return { rollback: sinon.stub().resolves() };
 }
 
-let ClientSyncWS, fakeWsInstance, FakeWS;
+let ClientSyncWS, fakeWsInstance, FakeWS, activeSyncs;
 
 function setupWebSocketTest(){
     sinon.stub(console, 'log');
@@ -65,6 +65,16 @@ function setupWebSocketTest(){
     Object.setPrototypeOf(FakeWS.prototype, EventEmitter.prototype);
 
     ClientSyncWS = proxyquire('../../../src/client/sync', { ws: FakeWS });
+    activeSyncs = [];
+}
+
+async function teardownWebSocketTest(){
+    try {
+        await Promise.all(activeSyncs.map(sync => sync.stop()));
+    } finally {
+        activeSyncs = [];
+        sinon.restore();
+    }
 }
 
 function makeSyncWS(configOverrides){
@@ -84,11 +94,12 @@ function makeSyncWS(configOverrides){
         GAP_LOG_INTERVAL_MS:    30000
     }, configOverrides || {});
     let sync = new ClientSyncWS('bitcoin', 'mainnet', db, applier, rb, hv, config, util);
+    activeSyncs.push(sync);
     return { sync, db, applier };
 }
 describe('ClientSync: connectWebSocket', function(){
     beforeEach(setupWebSocketTest);
-    afterEach(function(){ sinon.restore(); });
+    afterEach(teardownWebSocketTest);
 it('stores ws in wsConns and registers handlers', function(){
         let { sync } = makeSyncWS();
         sync.running = true;
@@ -146,7 +157,7 @@ it('stores ws in wsConns and registers handlers', function(){
 
 describe('ClientSync: connectWebSocket', function(){
     beforeEach(setupWebSocketTest);
-    afterEach(function(){ sinon.restore(); });
+    afterEach(teardownWebSocketTest);
 
 
     it('message handler: calls handleEvent for a valid block event', async function(){
@@ -193,7 +204,7 @@ describe('ClientSync: connectWebSocket', function(){
 
 describe('ClientSync: connectWebSocket', function(){
     beforeEach(setupWebSocketTest);
-    afterEach(function(){ sinon.restore(); });
+    afterEach(teardownWebSocketTest);
 
 
     it('message handler: logs when handleEvent rejects', async function(){
@@ -252,7 +263,7 @@ describe('ClientSync: connectWebSocket', function(){
 
 describe('ClientSync: connectWebSocket', function(){
     beforeEach(setupWebSocketTest);
-    afterEach(function(){ sinon.restore(); });
+    afterEach(teardownWebSocketTest);
 
 
     it('close handler: calls scheduleReconnect', function(){
@@ -308,7 +319,7 @@ describe('ClientSync: connectWebSocket', function(){
 
 describe('ClientSync: connectWebSocket', function(){
     beforeEach(setupWebSocketTest);
-    afterEach(function(){ sinon.restore(); });
+    afterEach(teardownWebSocketTest);
 
     it('eviction cancels a reconnect timer that was already pending @regression', async function(){
         let { sync } = makeSyncWS({
@@ -345,7 +356,7 @@ describe('ClientSync: connectWebSocket', function(){
 
 describe('ClientSync: connectWebSocket', function(){
     beforeEach(setupWebSocketTest);
-    afterEach(function(){ sinon.restore(); });
+    afterEach(teardownWebSocketTest);
 
 
     it('connectWebSockets iterates all sources', function(){
