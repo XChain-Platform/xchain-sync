@@ -29,3 +29,4 @@ xchain-sdk
 xchain-explorer
 # The source undo-window table that SOURCE_UNDO_WINDOW mirrors (DEFAULT_UNDO_BLOCKS).
 xchain-utxo-tracker
+xchain-vm
