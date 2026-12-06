@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-05
+
+### Added
+- The prelaunch address list and the mainnet validator set are filled in.
+- The mainnet consensus registry is armed from genesis.
+- The SPV state sub-trees arm on mainnet at key collation.
+- Mainnet gates sit above genesis and at their dependency heights.
+
+### Changed
+- A paginated sync metadata source route is added.
+- The indexer schema version is bumped for the ATTEST mirror lap columns.
+- Unused state tree child indexes are dropped.
+- Launch-state tests and suite title pins are updated.
+
+### Fixed
+- Catch-up fails over to the next source when the chosen source stalls or refuses.
+- Stalled replica applies and stalled snapshot streams are detected.
+- Reorg markers that fork above the poller cursor are published.
+- Reorg identity uses durable block times.
+- Late Merkle epochs are caught up during live follow.
+- A source whose block dissents after the quorum applied it is struck.
+- Dispenser dumps require cursor progress.
+- The BTC testnet source reorg ceiling is raised to the 5006 decoder depth.
+- Lookup page reads fail closed.
+- A refused reorg is rewound when a max rollback depth halt is cleared.
+
+### Security
+- Source table names are fenced and second-layer gunzip is capped.
+- Checkpoint and bootstrap floors are bound.
+- The schema DDL grammar is closed, and remote CREATE TABLE text is rebuilt from a strict parse.
+- Full snapshot tables outside the replicated registry are refused.
+- Source responses are bounded and the WebSocket event queue is capped.
+- Subscriber sockets are capped.
+- Divergent bootstrap snapshots are refused.
+- Log scrubbing now covers headers objects and more secret shapes.
+
 ## [0.28.0] - 2026-11-22
 
 ### Added
