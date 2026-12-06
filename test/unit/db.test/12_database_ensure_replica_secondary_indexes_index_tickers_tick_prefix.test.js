@@ -68,3 +68,53 @@ describe('Database replica index_tickers tick prefix repair', function(){
         assert.strictEqual(console.error.called, true);
     });
 });
+
+describe('Database replica state_tree_nodes child-index cleanup', function(){
+    let db;
+    beforeEach(function(){ silenceConsole(); db = makeDb('indexer'); });
+    afterEach(async function(){ sinon.restore(); await db.close(); });
+
+    function stubIndexes(rows){
+        const calls = [];
+        sinon.stub(db, 'doQuery').callsFake(async (sql, params) => {
+            calls.push({ sql, params });
+            if(/information_schema\.statistics/.test(sql)) return rows;
+            return [];
+        });
+        return calls;
+    }
+
+    it('drops both stale child-hash indexes when an aged replica carries them', async function(){
+        const calls = stubIndexes([{ index_name: 'idx_left_hash' }, { INDEX_NAME: 'idx_right_hash' }]);
+        await db.dropReplicaStateTreeChildIndexes();
+        const ddl = calls.map(c => c.sql).filter(sql => /ALTER TABLE/.test(sql));
+        assert.deepStrictEqual(ddl, [
+            'ALTER TABLE `state_tree_nodes` DROP INDEX IF EXISTS `idx_left_hash`',
+            'ALTER TABLE `state_tree_nodes` DROP INDEX IF EXISTS `idx_right_hash`'
+        ]);
+    });
+
+    it('does not issue DDL when the stale indexes are already absent', async function(){
+        const calls = stubIndexes([]);
+        await db.dropReplicaStateTreeChildIndexes();
+        assert.ok(!calls.some(c => /ALTER TABLE/.test(c.sql)));
+    });
+
+    it('does not inspect or alter decoder replicas', async function(){
+        const decoder = makeDb('decoder');
+        const query = sinon.stub(decoder, 'doQuery').resolves([]);
+        await decoder.dropReplicaStateTreeChildIndexes();
+        assert.strictEqual(query.called, false);
+        await decoder.close();
+    });
+
+    it('runs the cleanup from the replica secondary-index startup heal', async function(){
+        const cleanup = sinon.stub(db, 'dropReplicaStateTreeChildIndexes').resolves();
+        for(const method of ['ensureReplicaBlockIndexes', 'ensureReplicaAttestsIndex',
+            'ensureReplicaVotesIndex', 'ensureReplicaAnchorActionsPrimaryKey',
+            'ensureReplicaValidatorRewardsIndex', 'ensureReplicaTickersTickKey'])
+            sinon.stub(db, method).resolves();
+        await db.ensureReplicaSecondaryIndexes();
+        assert.strictEqual(cleanup.calledOnce, true);
+    });
+});

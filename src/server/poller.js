@@ -32,7 +32,13 @@
 const replicatedTables = require('../schema/replicated_tables');
 const lifecycle = require('../table_lifecycle');
 const { collectUpdatedRows } = require('./updated_rows');
-const { collectMaturedCooldownCredits, collectMaturedCooldownEscrows, mergeMaturedRows } = require('./cooldown_credits');
+const {
+    collectMaturedCooldownCredits,
+    collectMaturedCooldownEscrows,
+    collectDeferredCooldownRows,
+    stripDeferredRows,
+    mergeMaturedRows
+} = require('./cooldown_credits');
 const { collectRedrivenValidatorRewards } = require('./recovery_rewards');
 const { collectDerivedAnchorRewards } = require('./derived_rewards');
 const { validatorRewardKey } = require('./reward_identity');
@@ -420,16 +426,16 @@ class ServerPoller {
             forkBlock = forkBlock === null ? markerBlock : Math.min(forkBlock, markerBlock);
         }
 
-        if(forkBlock > this.lastPolledBlock){
-            await this.acknowledgeReorgMarkerCursor(newestEventId);
-            return false;
-        }
-
         logger.info('Indexer REORG marker detected for ' + this.chain + '/' + this.network +
             ' at block ' + forkBlock);
         if(this.transparencyLog)
             await this.transparencyLog.pruneFrom(forkBlock);
         this.broadcastReorg(forkBlock);
+        if(forkBlock > this.lastPolledBlock){
+            // Keep the cursor in place so this poll streams every replacement block.
+            await this.acknowledgeReorgMarkerCursor(newestEventId);
+            return false;
+        }
         this.lastPolledBlock = forkBlock - 1;
         this.lastPolledBlockHash = this.recentBroadcastHashes.has(this.lastPolledBlock)
             ? this.recentBroadcastHashes.get(this.lastPolledBlock)
@@ -444,7 +450,7 @@ class ServerPoller {
         // A missing source row leaves height-drop handling to a later poll, while an
         // equal hash proves that this specific height still belongs to the same branch.
         let srcHash = await this.sourceBlockHash(this.lastPolledBlock);
-        if(srcHash === null || srcHash === this.lastPolledBlockHash) return false;
+        if(srcHash === null || TransparencyLog.sameIdentity(srcHash, this.lastPolledBlockHash)) return false;
 
         // The recorded hashes locate the fork even when the source tip stays ahead.
         let forkBlock = await this.resolveForkPoint(this.lastPolledBlock);
@@ -520,6 +526,9 @@ class ServerPoller {
             // The snapshot tip bounds the batch when a block or reorg races the first read.
             let snapTip = await this.db.getLastBlock(snapConn);
             if(snapTip != null) result.streamTo = snapTip;
+            if(this.lastPolledBlock < result.streamTo &&
+                !await this.snapshotCursorMatches(snapConn))
+                return result;
             // The hundred-block cap yields control to the service loop without changing
             // snapshot consistency inside this batch. start() skips its sleep when the
             // cap is reached, allowing a backlog to continue on a newly pinned view.
@@ -560,6 +569,15 @@ class ServerPoller {
             await this.db.commitReadSnapshot(snapConn);
         }
         return result;
+    }
+
+    async snapshotCursorMatches(snapConn){
+        if(this.lastPolledBlockHash === null) return true;
+        const snapCursorHash = await this.sourceBlockHash(this.lastPolledBlock, snapConn);
+        if(TransparencyLog.sameIdentity(snapCursorHash, this.lastPolledBlockHash)) return true;
+        logger.warn('Forward batch deferred for ' + this.chain + '/' + this.network + '/' +
+            this.dbType + ': block ' + this.lastPolledBlock + ' identity changed inside snapshot');
+        return false;
     }
 
     // Read each id-bounded lookup's MAX(id) inside the batch snapshot pinned at `tip`.
@@ -639,7 +657,8 @@ class ServerPoller {
         let start = forkBlock;
         while(forkBlock - 1 >= 1 && this.recentBroadcastHashes.has(forkBlock - 1)){
             let belowSrc = await this.sourceBlockHash(forkBlock - 1);
-            if(belowSrc !== null && belowSrc !== this.recentBroadcastHashes.get(forkBlock - 1))
+            if(belowSrc !== null && !TransparencyLog.sameIdentity(
+                belowSrc, this.recentBroadcastHashes.get(forkBlock - 1)))
                 forkBlock = forkBlock - 1;   // this height also changed; fork is deeper
             else
                 return forkBlock;            // forkBlock-1 unchanged: true fork point
@@ -665,6 +684,13 @@ class ServerPoller {
         let readRange;
         if(this.transparencyLog){
             rangeDb = this.transparencyLog.db;
+            if(typeof this.transparencyLog.findIdentityRows === 'function'){
+                const rows = await this.transparencyLog.findIdentityRows(floor, cursor);
+                return rows.map(row => ({
+                    block_index: row.block_index,
+                    hash: TransparencyLog.blockIdentity(row)
+                }));
+            }
             if(!rangeDb || typeof rangeDb.findSyncMetaLeaves !== 'function')
                 return await this.readStableReorgWindow(floor, cursor);
             readRange = async conn => {
@@ -1029,18 +1055,26 @@ class ServerPoller {
     // short by every matured refund. Select them by maturity block
     // (cooldown_end_block = this block), the forward mirror of
     // ClientRollback's reverse delete, and merge into the credits payload;
-    // ClientApplier then upserts them and rebuilds balances like any other
-    // credit. Disjoint from the action-scoped credits (those carry an action
-    // in THIS block; a refund's action is in an earlier block), but dedup the
-    // union defensively on the credit's logical identity. The escrow release
+    // ClientApplier then inserts them and rebuilds balances like any other
+    // credit. During catch-up the final source state also exposes a legacy
+    // refund through its creation-block action, so strip later-maturing rows
+    // there before adding them at maturity. The escrow release
     // written beside each refund shares its backdated action_index, so it
     // rides the same way into the escrows payload. After activation both rows
     // sit under a synthetic UNSTAKE action in THIS block, so the action-scoped
     // read carries them and these collectors correctly return nothing.
     async addCooldownPayloadRows(payload, block_index, conn){
         try {
-            let refunds  = await collectMaturedCooldownCredits(this.db, block_index, block_index, conn);
-            let releases = await collectMaturedCooldownEscrows(this.db, block_index, block_index, conn);
+            for(const kind of ['credits', 'escrows']){
+                const rows = payload.data[kind];
+                if(!rows || rows.length === 0) continue;
+                const deferred = await collectDeferredCooldownRows(kind, this.db, block_index, conn);
+                const filtered = stripDeferredRows(rows, deferred);
+                if(filtered.length > 0) payload.data[kind] = filtered;
+                else delete payload.data[kind];
+            }
+            const refunds  = await collectMaturedCooldownCredits(this.db, block_index, block_index, conn);
+            const releases = await collectMaturedCooldownEscrows(this.db, block_index, block_index, conn);
             if(refunds.length > 0) payload.data['credits'] = mergeMaturedRows(payload.data['credits'], refunds);
             if(releases.length > 0) payload.data['escrows'] = mergeMaturedRows(payload.data['escrows'], releases);
         } catch(e){
@@ -1373,7 +1407,8 @@ class ServerPoller {
                 // conn matters most HERE: these tables are exactly the ones mutated in
                 // place, so tip-reads (the pre-snapshot behavior) could stream a row's
                 // post-B state under block B's payload (deepdive H-P2).
-                let updated = await collectUpdatedRows(this.db, block_index, block_index, this.activationDelay, conn);
+                let updated = await collectUpdatedRows(
+                    this.db, block_index, block_index, this.activationDelay, conn, this.network);
                 if(updated && Object.keys(updated).length > 0)
                     payload.updated_rows = updated;
             } catch(e){

@@ -139,6 +139,7 @@ describe('E2E: Error Handling & Recovery', function() {
             client = new ClientProcess(replicaDb, server.getUrl());
             await client.start();
             await waitForReplicaBlock(replicaDb, 10);
+            await waitFor(() => client.isConnected(), 10000);
 
             let blockCountBefore = await testDb.getRowCount(replicaDb, 'blocks');
 
@@ -146,10 +147,9 @@ describe('E2E: Error Handling & Recovery', function() {
             // ten duplicates this step produces.
             let seenBlocks = client.getEventsHandled('block');
 
-            // Resetting lastPolledBlock forces the poller to re-broadcast blocks
-            // it already sent, simulating a duplicate delivery.
-            server.poller.lastPolledBlock = 0;
-            await server.poll();
+            // Replaying history forces the poller to re-broadcast blocks it
+            // already sent, simulating a duplicate delivery.
+            await server.replayFromStart();
 
             // The claim is "the client received these blocks again and inserted
             // none of them", so wait for the receipt itself: ten more block events

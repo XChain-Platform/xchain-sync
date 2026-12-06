@@ -162,9 +162,11 @@ describe('ClientSync: strict freshness counts unanchored cycles @regression', fu
 
     it('does not halt while catching up to a quorum-valid checkpoint past the tip', async function(){
         armStale();
-        serve(signedCp(signer, { block_index: 2000, snapshot_block: 1994 }));
+        const belowTip = signedCp(signer);
+        serve(signedCp(signer, { block_index: 2000, snapshot_block: 1994 }), [belowTip]);
         await sync.verifyCheckpointQuorum();
         assert.strictEqual(sync.isHalted(), false);
+        assert.strictEqual(sync._lastVerifiedCheckpointBlock, 100);
     });
 
     it('does not halt on an unanchorable checkpoint while the last anchor is within the bound', async function(){

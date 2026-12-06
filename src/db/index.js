@@ -703,6 +703,7 @@ class Database {
     // Existing indexes are skipped, and new indexes are built online at startup.
     async ensureReplicaSecondaryIndexes(){
         if(this.dbType !== 'indexer') return;
+        await this.dropReplicaStateTreeChildIndexes();
         await this.ensureReplicaBlockIndexes();
         if(this.dbType === 'indexer'){
             await this.ensureReplicaAttestsIndex();
@@ -710,6 +711,39 @@ class Database {
             await this.ensureReplicaAnchorActionsPrimaryKey();
             await this.ensureReplicaValidatorRewardsIndex();
             await this.ensureReplicaTickersTickKey();
+        }
+    }
+
+    // Drop child-hash indexes removed from the source schema on aged replicas.
+    async dropReplicaStateTreeChildIndexes(){
+        if(this.dbType !== 'indexer') return;
+        try {
+            const rows = await this.doQuery(
+                "SELECT index_name FROM information_schema.statistics WHERE table_schema = ? " +
+                "AND table_name = 'state_tree_nodes' AND index_name IN ('idx_left_hash', 'idx_right_hash')",
+                [this.dbName],
+                null,
+                { rethrow: true }
+            );
+            const names = new Set(rows.map(row => String(row.index_name || row.INDEX_NAME || '')));
+            const file = '2026-12-01-state-tree-nodes-drop-child-indexes.sql';
+            const staleIndexes = [
+                { name: 'idx_left_hash', key: 'state-tree-nodes-drop-idx-left-hash' },
+                { name: 'idx_right_hash', key: 'state-tree-nodes-drop-idx-right-hash' }
+            ];
+            for(const index of staleIndexes){
+                if(!names.has(index.name)) continue;
+                await this.runSqlMigrationStatement(
+                    file,
+                    index.key,
+                    undefined,
+                    { rethrow: true }
+                );
+                logger.info('Dropped stale ' + index.name + ' from state_tree_nodes on ' + this.dbName);
+            }
+        } catch(e){
+            if(e.errno !== 1146)
+                logger.error(util.format('Failed to drop stale state_tree_nodes child-hash indexes:', e));
         }
     }
 

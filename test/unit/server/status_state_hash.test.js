@@ -14,6 +14,7 @@
 const assert     = require('assert');
 const sinon      = require('sinon');
 const proxyquire = require('proxyquire');
+const TransparencyLog = require('../../../src/server/transparency_log');
 
 function loadApi(mode){
     let saved = process.env.SYNC_MODE;
@@ -73,7 +74,9 @@ describe('/status state_hash', function(){
 
     it('marks and publishes a live hash row that matches the poller identity', async function(){
         let { buildStatusRow } = loadApi('server');
-        let poller = { getRecordedIdentity: sinon.stub().returns('a|b|c') };
+        let poller = { getRecordedIdentity: sinon.stub().returns(TransparencyLog.blockIdentity({
+            block_time: 1, ledger_hash: 'a', actions_hash: 'b', contract_hash: 'c'
+        })) };
         let row = await buildStatusRow(serverSyncService(poller), mockDb('indexer', 'sh99'),
             'indexer', 'bitcoin', 'mainnet');
         assert.strictEqual(row.hash_identity_consistent, true);

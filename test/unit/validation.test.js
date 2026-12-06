@@ -12,6 +12,7 @@ const assert = require('assert');
 const {
     validateIdentifier,
     validateDdl,
+    validateCreateTableDdl,
     validateWsEvent,
     extractColumnNames,
     extractColumnDefinition,
@@ -106,6 +107,37 @@ describe('validation', function(){
             // rejected by the earlier start guard instead.
             assert.match(validateDdl('CREATE VIEW v AS SELECT 1').reason, /does not start with CREATE TABLE/);
         });
+    });
+
+    describe('validateCreateTableDdl', function(){
+        it('binds one CREATE statement to the advertised table', function(){
+            assert.deepStrictEqual(validateCreateTableDdl('CREATE TABLE `blocks` (`id` int)', 'blocks'),
+                { valid: true });
+            assert.match(validateCreateTableDdl('CREATE TABLE `sync_state` (`id` int)', 'blocks').reason,
+                /does not match/);
+            assert.match(validateCreateTableDdl('CREATE TABLE `blocks` (`id` int); UPDATE x SET y=1', 'blocks').reason,
+                /more than one statement/);
+        });
+    });
+});
+
+describe('validation remote CREATE TABLE forms', function(){
+    it('rejects CREATE TABLE SELECT and LIKE forms', function(){
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` (`id` int) SELECT * FROM `sync_state`', 'blocks').valid, false);
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` LIKE `sync_state`', 'blocks').valid, false);
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` (LIKE `sync_state`)', 'blocks').valid, false);
+        assert.strictEqual(validateCreateTableDdl(
+            "CREATE TABLE `blocks` (`like` text COMMENT 'LIKE SELECT VALUES')", 'blocks').valid, true);
+    });
+
+    it('rejects CREATE TABLE source rows from VALUES', function(){
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` (`id` int) AS VALUES (1)', 'blocks').valid, false);
+        assert.strictEqual(validateCreateTableDdl(
+            'CREATE TABLE `blocks` (`id` int) VALUES (1)', 'blocks').valid, false);
     });
 });
 

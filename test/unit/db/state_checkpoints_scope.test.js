@@ -90,55 +90,91 @@ describe('state_checkpoints reads are scoped to one chain and network: the SQL e
     });
 });
 
-describe('state_checkpoints reads are scoped to one chain and network: the /checkpoint routes pass the route chain as its ticker', function(){
-    let server, base, db;
+async function getRoute(state, path){
+    let res = await fetch(state.base + path, { headers: { authorization: 'Bearer ' + KEY } });
+    return { status: res.status, body: await res.json() };
+}
 
-    before(async function(){
-        db = fakeDb([LTC_ROW]);
-        server = http.createServer(createApp(provider(db), cfg()));
-        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-        base = 'http://127.0.0.1:' + server.address().port;
-    });
-
-    after(function(done){
-        server.closeAllConnections();
-        server.close(done);
-    });
-
-    beforeEach(function(){ db.doQuery.resetHistory(); });
-
-    async function get(path){
-        let res = await fetch(base + path, { headers: { authorization: 'Bearer ' + KEY } });
-        return { status: res.status, body: await res.json() };
-    }
-
+function registerLatestRouteCases(state){
     it('/latest on litecoin/testnet reads the LTC testnet rows and serves that row', async function(){
-        let { status, body } = await get('/checkpoint/indexer/litecoin/testnet/latest');
+        let { status, body } = await getRoute(state, '/checkpoint/indexer/litecoin/testnet/latest');
         assert.strictEqual(status, 200);
-        assert.deepStrictEqual(db.doQuery.firstCall.args[1], ['LTC', 'testnet']);
+        assert.deepStrictEqual(state.db.doQuery.firstCall.args[1], ['LTC', 'testnet']);
         assert.strictEqual(body.chain, 'LTC');
         assert.strictEqual(body.block_index, 4950000);
     });
 
+    it('/latest returns not found when the local checkpoint table is absent', async function(){
+        let gap = Object.assign(new Error('state_checkpoints does not exist'), {
+            errno: 1146,
+            code: 'ER_NO_SUCH_TABLE'
+        });
+        state.db.doQuery.rejects(gap);
+        let { status, body } = await getRoute(state, '/checkpoint/indexer/litecoin/testnet/latest');
+        assert.strictEqual(status, 404);
+        assert.deepStrictEqual(body, { error: 'No checkpoints', code: 'NOT_FOUND' });
+    });
+}
+
+function registerOtherRouteCases(state){
     it('/range on litecoin/testnet binds LTC and testnet ahead of the bounds and the cap', async function(){
-        let { status, body } = await get('/checkpoint/indexer/litecoin/testnet/range?from=4870000&to=4950000');
-        assert.strictEqual(status, 200);
-        assert.deepStrictEqual(db.doQuery.firstCall.args[1], ['LTC', 'testnet', 4870000, 4950000, 2000]);
-        assert.deepStrictEqual(body.checkpoints.map((c) => c.chain), ['LTC']);
+        let result = await getRoute(state, '/checkpoint/indexer/litecoin/testnet/range?from=4870000&to=4950000');
+        assert.strictEqual(result.status, 200);
+        assert.deepStrictEqual(state.db.doQuery.firstCall.args[1], ['LTC', 'testnet', 4870000, 4950000, 2000]);
+        assert.deepStrictEqual(result.body.checkpoints.map((c) => c.chain), ['LTC']);
     });
 
     it('/:height on litecoin/testnet binds LTC and testnet ahead of the height', async function(){
-        let { status } = await get('/checkpoint/indexer/litecoin/testnet/4950000');
+        let { status } = await getRoute(state, '/checkpoint/indexer/litecoin/testnet/4950000');
         assert.strictEqual(status, 200);
-        assert.deepStrictEqual(db.doQuery.firstCall.args[1], ['LTC', 'testnet', 4950000]);
+        assert.deepStrictEqual(state.db.doQuery.firstCall.args[1], ['LTC', 'testnet', 4950000]);
+    });
+
+    it('/range returns an empty chain when the local checkpoint table is absent', async function(){
+        state.db.doQuery.rejects(Object.assign(new Error('no table'), { errno: 1146, code: 'ER_NO_SUCH_TABLE' }));
+        let result = await getRoute(state, '/checkpoint/indexer/litecoin/testnet/range?from=1&to=2');
+        assert.strictEqual(result.status, 200);
+        assert.deepStrictEqual(result.body, { checkpoints: [] });
+    });
+
+    it('/:height returns not found when the local checkpoint table is absent', async function(){
+        state.db.doQuery.rejects(Object.assign(new Error('no table'), { errno: 1146, code: 'ER_NO_SUCH_TABLE' }));
+        let result = await getRoute(state, '/checkpoint/indexer/litecoin/testnet/4950000');
+        assert.strictEqual(result.status, 404);
+        assert.deepStrictEqual(result.body, { error: 'No checkpoint at that height', code: 'NOT_FOUND' });
     });
 
     it('folds every route form of a chain (full name, ticker, any case) onto one ticker', async function(){
         for(let [chain, ticker] of [['litecoin', 'LTC'], ['LTC', 'LTC'], ['ltc', 'LTC'],
                                     ['dogecoin', 'DOGE'], ['bitcoin', 'BTC'], ['Bitcoin', 'BTC']]){
-            db.doQuery.resetHistory();
-            await get('/checkpoint/indexer/' + chain + '/TESTNET/latest');
-            assert.deepStrictEqual(db.doQuery.firstCall.args[1], [ticker, 'testnet'], chain);
+            state.db.doQuery.resetHistory();
+            await getRoute(state, '/checkpoint/indexer/' + chain + '/TESTNET/latest');
+            assert.deepStrictEqual(state.db.doQuery.firstCall.args[1], [ticker, 'testnet'], chain);
         }
     });
+}
+
+describe('state_checkpoints reads are scoped to one chain and network: the /checkpoint routes pass the route chain as its ticker', function(){
+    const state = {};
+
+    before(async function(){
+        state.db = fakeDb([LTC_ROW]);
+        state.server = http.createServer(createApp(provider(state.db), cfg()));
+        await new Promise((resolve) => state.server.listen(0, '127.0.0.1', resolve));
+        state.base = 'http://127.0.0.1:' + state.server.address().port;
+    });
+
+    after(function(done){
+        state.server.closeAllConnections();
+        state.server.close(done);
+    });
+
+    beforeEach(function(){
+        state.db.doQuery.resetHistory();
+        state.db.doQuery.resetBehavior();
+        state.db.doQuery.resolves([LTC_ROW]);
+    });
+
+    registerLatestRouteCases(state);
+    registerOtherRouteCases(state);
 });

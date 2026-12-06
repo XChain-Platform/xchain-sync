@@ -51,7 +51,8 @@ describe('ClientSync malformed checkpoint source rows @regression', function(){
             sinon.stub(checkpoint, 'commitmentMissing').returns(false);
             sinon.stub(checkpoint, 'commitmentActive').returns(true);
             const skipped = sync.checkpointSkipsAnchoring({ block_index: malformed,
-                checkpoint_seq: 9, state_root: 'ab'.repeat(32) });
+                checkpoint_seq: 9, snapshot_block: 100, network: 'regtest',
+                state_root: 'ab'.repeat(32) });
             assert.strictEqual(skipped, true);
             assert.match(console.warn.firstCall.args[0], /non-number block_index/);
         });

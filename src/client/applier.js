@@ -22,6 +22,7 @@
 const validation          = require('../util/validation');
 const balanceHelpers      = require('../db/balance_helpers');
 const { SCHEMA_VERSION }  = require('../schema/version');
+const replicatedTables    = require('../schema/replicated_tables');
 const { decodeValue }     = require('../util/wire_codec');
 const { rederiveEscrowGate } = require('./rollback');
 const { generatedColumns }   = require('../schema/generated_columns');
@@ -31,6 +32,7 @@ const { coinTicker }      = require('../consensus-constants');
 const { OPERATOR_LOCAL_TABLES, SOURCE_UNSTREAMED_TABLES, REPLICA_LEDGER_TABLES, orderSnapshotTables } = require('../server/snapshot_builder');
 const lifecycle           = require('../table_lifecycle');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
+const { assertSourceTables } = require('./apply_table_policy');
 const util = require('node:util');
 const { getLogger } = require('../observability');
 const logger = getLogger();
@@ -39,6 +41,11 @@ const logger = getLogger();
 // being worth it (and a catch-up that touched that much of the table is close
 // to a full recompute anyway); fall back to the unscoped rebuild.
 const MAX_SCOPED_REBUILD_IDS = 1000;
+
+// A replica write held longer than this is no longer ordinary apply latency. The
+// health route samples the in-flight age, so it can degrade while a database call
+// is still pending instead of waiting for a timeout or circuit-breaker failure.
+const REPLICA_APPLY_STALL_MS = 5000;
 
 // Snapshot DELETE preserves this table's allocator, but rollback can mint local
 // ids that must stay at or below the source allocator carried by later rows.
@@ -85,6 +92,9 @@ function initializeCoreState(applier, db, util, chain, network) {
     applier.network = network || null;
     // Reset computed roots until applyBlock produces a commitment-enabled result.
     applier._lastComputedRoots = null;
+    applier._replicaApplyDepth = 0;
+    applier._replicaApplyStartedAt = null;
+    applier.replicaApplyStallMs = REPLICA_APPLY_STALL_MS;
 }
 
 function initializeIgnoreTables(applier) {
@@ -196,6 +206,26 @@ class ClientApplier {
         initializeLocalSurrogateIdOnlyTables(this);
     }
 
+    async trackReplicaApply(work){
+        if(this._replicaApplyDepth++ === 0) this._replicaApplyStartedAt = Date.now();
+        try {
+            return await work();
+        } finally {
+            this._replicaApplyDepth--;
+            if(this._replicaApplyDepth === 0) this._replicaApplyStartedAt = null;
+        }
+    }
+
+    getReplicaApplyState(){
+        const active = this._replicaApplyDepth > 0 && this._replicaApplyStartedAt !== null;
+        const elapsedMs = active ? Math.max(0, Date.now() - this._replicaApplyStartedAt) : 0;
+        return {
+            active,
+            stalled: active && elapsedMs >= this.replicaApplyStallMs,
+            seconds: active ? Math.floor(elapsedMs / 1000) : null
+        };
+    }
+
     /**
      * Apply a single block payload from a WebSocket event.
      *
@@ -210,6 +240,10 @@ class ClientApplier {
      * @throws {Error} when the payload has no block_index or no data map
      */
     async applyBlock(payload){
+        return await this.trackReplicaApply(() => this.applyBlockUntracked(payload));
+    }
+
+    async applyBlockUntracked(payload){
         // Clear computed roots before every attempt so early returns cannot expose
         // roots from an earlier block to ClientSync.
         this._lastComputedRoots = null;
@@ -276,6 +310,7 @@ class ClientApplier {
     }
 
     async insertBlockRows(data){
+        assertSourceTables('live', data, (this.db && this.db.dbType) || 'indexer');
         for(let table in data){
             let rows = data[table];
             if(!rows || rows.length === 0) continue;
@@ -426,6 +461,25 @@ class ClientApplier {
         }
     }
 
+    // Refuse source tables absent from the local streamable-table registry.
+    assertFullSnapshotSourceTables(payloadTables, dbType){
+        const registered = dbType === 'indexer'
+            ? lifecycle.tablesWhere(row => !['local', 'hub-mirror', 'follower-derived'].includes(row.replication))
+            : replicatedTables.getReplicatedTables('decoder');
+        const allowed = new Set(registered);
+        for(const table of payloadTables){
+            if(!allowed.has(table))
+                throw new Error('Rejected unregistered source table ' + table + ' on full snapshot');
+        }
+    }
+
+    fullSnapshotTables(snapshotData, localTables, dbType){
+        const payloadTables = this.payloadSnapshotTableNames(snapshotData);
+        this.assertClearableTables(payloadTables);
+        this.assertFullSnapshotSourceTables(payloadTables, dbType);
+        return { payloadTables, tables: orderSnapshotTables([...new Set([...payloadTables, ...localTables])]) };
+    }
+
     logLargeTableInsert(table, rows){
         if(rows.length > 100)
             logger.info('  ' + table + ': ' + rows.length + ' rows');
@@ -453,6 +507,10 @@ class ClientApplier {
 
     // Apply a full snapshot after confirming that its schema matches this replica.
     async applyFullSnapshot(snapshotData){
+        return await this.trackReplicaApply(() => this.applyFullSnapshotUntracked(snapshotData));
+    }
+
+    async applyFullSnapshotUntracked(snapshotData){
         this.assertSnapshotTables(snapshotData, 'full');
 
         let dbType = (this.db && this.db.dbType) || 'indexer';
@@ -473,8 +531,7 @@ class ClientApplier {
                 throw e;
             }
 
-            let payloadTables = this.payloadSnapshotTableNames(snapshotData);
-            let tables = orderSnapshotTables([...new Set([...payloadTables, ...localTables])]);
+            let { payloadTables, tables } = this.fullSnapshotTables(snapshotData, localTables, dbType);
             this.assertClearableTables(tables);
             // Reverse dependency order, using DELETE since TRUNCATE fails on FK-referenced tables.
             for(let i = tables.length - 1; i >= 0; i--)
@@ -529,6 +586,60 @@ class ClientApplier {
      * @param {object} [opts]
      */
     async applyIncrementalSnapshot(snapshotData, opts){
+        return await this.trackReplicaApply(() => this.applyIncrementalSnapshotUntracked(snapshotData, opts));
+    }
+
+    async applyMerkleEpochsRefresh(schemaVersion, rows){
+        return await this.trackReplicaApply(
+            () => this.applyMerkleEpochsRefreshUntracked(schemaVersion, rows));
+    }
+
+    async applyMerkleEpochsRefreshUntracked(schemaVersion, rows){
+        const dbType = (this.db && this.db.dbType) || 'indexer';
+        const expectedVersion = SCHEMA_VERSION[dbType];
+        if(schemaVersion !== expectedVersion){
+            throw new Error('Schema version mismatch: server=' + schemaVersion + ' client=' + expectedVersion +
+                '; restart the validator after upgrading the server');
+        }
+        if(!Array.isArray(rows) || rows.length === 0) return { changedMerkleEpochs: [] };
+
+        await this.db.beginTransaction();
+        try {
+            const changedMerkleEpochs = await this.changedMerkleEpochRanges(rows);
+            await this.insertRows('merkle_epochs', rows, { authoritativeSnapshot: true });
+            if((await this.db.commitTransaction()) === false)
+                throw new Error('merkle epoch refresh: no open transaction at commit; nothing was committed');
+            return { changedMerkleEpochs };
+        } catch(e){
+            await rollbackPreservingError(this.db, e, 'Merkle epoch refresh');
+            throw e;
+        }
+    }
+
+    async changedMerkleEpochRanges(rows){
+        if(!rows || rows.length === 0) return [];
+        let epochs = [];
+        let seen = new Set();
+        for(let row of rows){
+            let epoch = Number(row.epoch);
+            if(Number.isSafeInteger(epoch) && !seen.has(epoch)){
+                seen.add(epoch);
+                epochs.push(epoch);
+            }
+        }
+        let existing = [];
+        for(let i = 0; i < epochs.length; i += 500)
+            existing.push(...await this.db.findMerkleEpochRoots(epochs.slice(i, i + 500)));
+        let roots = new Map(existing.map(row => [String(row.epoch), row.merkle_root]));
+        return rows.filter(row => roots.has(String(row.epoch)) &&
+            !sameKeyValue(roots.get(String(row.epoch)), row.merkle_root)).map(row => ({
+            epoch: Number(row.epoch),
+            start_block: Number(row.start_block),
+            end_block: Number(row.end_block)
+        }));
+    }
+
+    async applyIncrementalSnapshotUntracked(snapshotData, opts){
         this.assertSnapshotTables(snapshotData, 'incremental');
 
         let dbType = (this.db && this.db.dbType) || 'indexer';
@@ -542,6 +653,7 @@ class ClientApplier {
 
         await this.db.beginTransaction();
         try {
+            let changedMerkleEpochs = await this.changedMerkleEpochRanges(snapshotData.tables.merkle_epochs);
             await this.insertSnapshotTables(snapshotData.tables, opts);
             // Rebuild balances if this snapshot touched credits/debits. The
             // incremental catch-up inserts new credit/debit rows, but the
@@ -575,11 +687,27 @@ class ClientApplier {
             if((await this.db.commitTransaction()) === false)
                 throw new Error('incremental snapshot: no open transaction at commit; nothing was committed');
             logger.info('Incremental snapshot applied (' + this.util.getTimer(timer) + ')');
+            return { changedMerkleEpochs };
         } catch(e){
             await rollbackPreservingError(this.db, e, 'Incremental snapshot apply');
             logger.error(util.format('Error applying incremental snapshot:', e));
             throw e;
         }
+    }
+
+    async replaceSyncMetaRange(startBlock, endBlock, rows){
+        return await this.trackReplicaApply(async () => {
+            await this.db.beginTransaction();
+            try {
+                await this.db.deleteSyncMetaRange(startBlock, endBlock);
+                if(rows && rows.length) await this.insertRows('sync_meta', rows);
+                if((await this.db.commitTransaction()) === false)
+                    throw new Error('sync_meta repair: no open transaction at commit; nothing was committed');
+            } catch(e){
+                await rollbackPreservingError(this.db, e, 'sync_meta repair');
+                throw e;
+            }
+        });
     }
 
     // One incremental snapshot's tables, inserted in payload order inside the
@@ -588,6 +716,7 @@ class ClientApplier {
     // natural-key collision and a wrong row hidden by a PRIMARY collision are
     // corrected.
     async insertSnapshotTables(tables, opts){
+        assertSourceTables('incremental', tables, (this.db && this.db.dbType) || 'indexer');
         let snapshotOpts = { ...(opts || {}), authoritativeSnapshot: true };
         for(let table in tables){
             let rows = tables[table];
@@ -611,6 +740,10 @@ class ClientApplier {
     // DELETE INSERT is a plain INSERT (no PK collisions against the emptied table).
     // Decoder-only; a no-op (and a safety guard) on indexer-shaped DBs.
     async applyDispensersReplace(rows){
+        return await this.trackReplicaApply(() => this.applyDispensersReplaceUntracked(rows));
+    }
+
+    async applyDispensersReplaceUntracked(rows){
         if((this.db && this.db.dbType) !== 'decoder') return;
         if(!Array.isArray(rows)) return;
         await this.db.beginTransaction();
@@ -824,8 +957,13 @@ class ClientApplier {
                     prepared.useIgnore, prepared.useUpsert);
             } catch(e){
                 // Name the upsert table on the error so ClientSync can tell a repeating
-                // full-dump duplicate key apart from any other apply failure.
-                if(prepared.useUpsert && e && typeof e === 'object' && e.upsertTable === undefined) e.upsertTable = table;
+                // full-dump duplicate key apart from any other apply failure. A plain
+                // insert carries its table as applyTable, so a duplicate key that repeats
+                // on an incremental apply (a row kept from an orphaned fork) is named too.
+                if(e && typeof e === 'object'){
+                    if(prepared.useUpsert && e.upsertTable === undefined) e.upsertTable = table;
+                    else if(!prepared.useUpsert && e.applyTable === undefined) e.applyTable = table;
+                }
                 throw e;
             }
 
@@ -1028,6 +1166,7 @@ class ClientApplier {
     // updated is a { table: [rows] } map; an old payload simply omits it.
     async applyUpdatedRows(updated){
         if(!updated || typeof updated !== 'object') return;
+        assertSourceTables('updated_rows', updated, (this.db && this.db.dbType) || 'indexer');
         for(let table in updated){
             let rows = updated[table];
             if(!rows || rows.length === 0) continue;

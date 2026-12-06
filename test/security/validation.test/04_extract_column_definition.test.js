@@ -56,6 +56,46 @@ describe('validation', function(){
     });
 });
 
+describe('validation remote column grammar', function(){
+    function definition(line){
+        return validation.extractColumnDefinition('CREATE TABLE `t` (\n  ' + line + '\n)', line.slice(1, line.indexOf('`', 1)));
+    }
+
+    it('rejects quote, escape, comment and generated-expression action smuggling', function(){
+        const hostile = [
+            '`evil` int COMMENT "(" , DROP COLUMN `block_index`',
+            "`evil` int COMMENT '\\'' , DROP COLUMN `block_index`",
+            '`evil` int /* ( */ , DROP COLUMN `block_index`',
+            '`evil` int # comment',
+            '`evil` int -- comment',
+            '`evil` int /*!50000 NOT NULL */',
+            '`evil` int AS (a+b) VIRTUAL',
+            "`evil` int COMMENT 'unterminated",
+            '`evil` mystery_type'
+        ];
+        for(const line of hostile) assert.strictEqual(definition(line), null, line);
+    });
+
+    it('rebuilds supported column definitions without changing their meaning', function(){
+        const safe = [
+            '`id` bigint(20) unsigned NOT NULL AUTO_INCREMENT',
+            '`code` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL',
+            '`updated` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()',
+            '`flag` tinyint(1) NOT NULL DEFAULT 0',
+            "`amt` decimal(60,0) DEFAULT '0'",
+            '`state_key_bin` varchar(256) CHARACTER SET utf8 COLLATE utf8_bin GENERATED ALWAYS AS (state_key) VIRTUAL'
+        ];
+        for(const line of safe) assert.strictEqual(definition(line), line, line);
+    });
+
+    it('round-trips a generated column in the quoted form SHOW CREATE TABLE prints', function(){
+        const line = '`state_key_bin` varchar(256) CHARACTER SET utf8mb3 COLLATE utf8mb3_bin ' +
+            'GENERATED ALWAYS AS (`state_key`) VIRTUAL';
+        assert.strictEqual(definition(line + ','), line);
+        assert.strictEqual(definition('`state_key_bin` varchar(256) GENERATED ALWAYS AS (`a` + 1) VIRTUAL'), null);
+    });
+});
+
 describe('validation', function(){
 
     describe('extractColumnDefinition', function(){

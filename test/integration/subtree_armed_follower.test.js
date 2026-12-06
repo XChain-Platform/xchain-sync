@@ -27,8 +27,8 @@
 // rollback-exempt, so the next block threads from the surviving row. That argument is
 // correct and it is still an argument; this runs it through the real ClientRollback.
 //
-// Scoped to LTC:regtest, arming maps snapshot-and-restored per test, mainnet asserted
-// untouched. BTC:regtest carries a REAL armed height for contract_state_root, which is
+// Scoped to LTC:regtest, arming maps snapshot-and-restored per test, the real armed
+// set asserted intact. BTC:regtest carries a REAL armed height for contract_state_root, which is
 // why nothing here deletes a map key.
 
 const assert   = require('assert');
@@ -289,13 +289,18 @@ describe('Integration: the follower at an armed height, and a reorg across it', 
         // The real armed chains must still be armed: restoring must not have
         // wiped them. All three testnet chains joined at GENESIS (2026-08-20),
         // replacing BTC:testnet's 146500; a new arming lands here too, so this
-        // pin moves with the real map on purpose.
+        // pin moves with the real map on purpose. The MR-61 mainnet arming added one
+        // coin-qualified mainnet key per coin at its key collation height.
         assert.deepStrictEqual(SUB.STATE_SUBTREE_ACTIVATION.contract_state_root,
-                               { 'BTC:regtest': 10000, 'BTC:testnet': 0,
+                               { 'BTC:mainnet': 962500, 'LTC:mainnet': 3160000, 'DOGE:mainnet': 6335000,
+                                 'BTC:regtest': 10000, 'BTC:testnet': 0,
                                  'LTC:testnet': 0, 'DOGE:testnet': 0 },
                                'the real armed set was not restored intact');
+        // Every key is coin-qualified: the gate reads no bare network key, so a bare
+        // `mainnet` key would be carried but silently inert.
         for(const map of [SUB.STATE_SUBTREE_ACTIVATION.contract_state_root, SUB.ESCROW_LOCKED_LEAF_ACTIVATION])
             for(const k of Object.keys(map))
-                assert.ok(!/mainnet/.test(k), 'an activation map is armed on mainnet (' + k + ')');
+                assert.ok(/^[A-Z0-9]+:(mainnet|testnet|regtest)$/.test(k),
+                    'an activation map carries a key that is not coin-qualified (' + k + ')');
     });
 });

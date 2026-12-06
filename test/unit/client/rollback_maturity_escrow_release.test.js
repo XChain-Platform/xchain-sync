@@ -45,18 +45,16 @@ function maturityStatusResets(db){
 describe('ClientRollback cooldown-maturity escrow-release reversal: activation', function(){
     afterEach(function(){ sinon.restore(); });
 
-    it('keeps the releases on an unarmed network and still deletes the credits and resets the status', async function(){
-        for(const network of ['mainnet', 'testnet']){
-            for(const firstActionIndex of [500, null]){
-                const db = createMockDb(firstActionIndex);
-                const rollback = new ClientRollback(db, new Utility(), 'BTC', network);
+    it('keeps the releases below the testnet activation and still deletes the credits and resets the status', async function(){
+        for(const firstActionIndex of [500, null]){
+            const db = createMockDb(firstActionIndex);
+            const rollback = new ClientRollback(db, new Utility(), 'BTC', 'testnet');
 
-                await rollback.rollback(100);
+            await rollback.rollback(100);
 
-                assert.strictEqual(maturityReleaseDeletes(db).length, 0, network + ': the release must survive below the activation');
-                assert.strictEqual(maturityRefundDeletes(db).length, 2, network + ': both refund credits are still deleted');
-                assert.strictEqual(maturityStatusResets(db).length, 2, network + ': both completed flips are still reset');
-            }
+            assert.strictEqual(maturityReleaseDeletes(db).length, 0, 'the release must survive below the activation');
+            assert.strictEqual(maturityRefundDeletes(db).length, 2, 'both refund credits are still deleted');
+            assert.strictEqual(maturityStatusResets(db).length, 2, 'both completed flips are still reset');
         }
     });
 
@@ -78,9 +76,9 @@ describe('ClientRollback cooldown-maturity escrow-release reversal: activation',
         assert.deepStrictEqual(reads, [['testnet', 'BTC', 499, null], ['testnet', 'BTC', 500, null]]);
     });
 
-    it('the row is unarmed on mainnet, armed on every testnet chain by the v0.23.0 cut, and active from regtest genesis', function(){
+    it('the row is armed from mainnet and regtest genesis and on every testnet chain by the v0.23.0 cut', function(){
         for(const coin of ['BTC', 'LTC', 'DOGE', null]){
-            assert.strictEqual(gateRegistry.activeAt(GATE_KEY, 'mainnet', coin, 1e9, null), false);
+            assert.strictEqual(gateRegistry.activeAt(GATE_KEY, 'mainnet', coin, 0, null), true);
             assert.strictEqual(gateRegistry.activeAt(GATE_KEY, 'regtest', coin, 0, null), true);
         }
         for(const coin of ['BTC', 'LTC', 'DOGE']){

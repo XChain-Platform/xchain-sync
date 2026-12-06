@@ -35,6 +35,8 @@ class TestDatabase {
     constructor(pool, dbName, connCfg) {
         this.pool   = pool;
         this.dbName = dbName;
+        // The archive fold floor is per network; snapshot callers fall back to it.
+        this.network = 'regtest';
         this.transactionConnection = null;
         // Connection params (sans pool options) so the schema seeder can open a
         // one-off multipleStatements connection without re-deriving host/port/user.

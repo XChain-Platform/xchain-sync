@@ -63,8 +63,8 @@ function registerFullSnapshotCases1(){
             schema_version: SCHEMA_VERSION.indexer,
             block_height: 10,
             tables: {
-                tableA: [{ id: 1 }],
-                tableB: [{ id: 2 }]
+                blocks: [{ block_index: 1 }],
+                transactions: [{ tx_index: 2 }]
             }
         };
         await applier.applyFullSnapshot(snapshot);
@@ -75,7 +75,7 @@ function registerFullSnapshotCases1(){
         let deletes = db.doQuery.getCalls()
             .map(c => c.args[0])
             .filter(q => /^DELETE FROM `/.test(q)); // generic whole-table clears only, not the scoped state_tree_roots delete
-        assert.deepStrictEqual(deletes, ['DELETE FROM `tableB`', 'DELETE FROM `tableA`']);
+        assert.deepStrictEqual(deletes, ['DELETE FROM `transactions`', 'DELETE FROM `blocks`']);
         assert.strictEqual(db.commitTransaction.calledOnce, true);
     });
     it('clears a source-empty local table absent from the payload (re-bootstrap staleness)', async function(){

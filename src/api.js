@@ -30,6 +30,8 @@ const helmet      = require('helmet');
 const cors        = require('cors');
 const http        = require('http');
 const WebSocket   = require('ws');
+const wsServerRegistry = require('./server/request_resource_caps/websocket_server_registry.js');
+const { WS_SUBSCRIBER_MAX_PAYLOAD, websocketServerFactories } = wsServerRegistry;
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const config      = require('./config');
 const { computeArmedMapFingerprint } = require('./consensus/armed_map/fingerprint');
@@ -41,6 +43,7 @@ const TransparencyLog = require('./server/transparency_log');
 const { createApiKeyMiddleware, safeEqual } = require('./http/middleware');
 const { createShutdown, createSyncDrain } = require('./http/shutdown');
 const { getReplicatedTables, missingReplicatedTables } = require('./schema/replicated_tables');
+const { isSchemaGapError } = require('./db/tables/schema_gap');
 const coins       = require('./coins');
 const { coinTicker } = require('./consensus-constants');
 
@@ -256,12 +259,25 @@ function buildHealthEntry(syncService, mode, db, coin, network, dbType){
     };
     if(mode !== 'server' && typeof syncService.getClientSyncState === 'function'){
         let clientState = syncService.getClientSyncState(coin, network, dbType);
+        const clientSync = (typeof syncService.getClientSync === 'function')
+            ? syncService.getClientSync(coin, network, dbType) : null;
+        const replicaApply = (clientSync && typeof clientSync.getReplicaApplyState === 'function')
+            ? clientSync.getReplicaApplyState() : null;
         let halted = !!(clientState && clientState.halted);
+        let upstream = clientState && clientState.upstreamReplica;
         entry.halted      = halted;
         entry.halt_reason = (halted && clientState.haltInfo) ? clientState.haltInfo.reason : null;
         entry.halt_block  = (halted && clientState.haltInfo) ? clientState.haltInfo.blockIndex : null;
         // false while the halt's sync_halt write has not landed (the client keeps retrying it).
         entry.halt_durable = halted ? clientState.haltDurable !== false : null;
+        entry.upstream_replica_stale = (upstream && typeof upstream.stale === 'boolean')
+            ? upstream.stale : null;
+        entry.upstream_replica_seconds_behind = (upstream && Number.isFinite(upstream.secondsBehind))
+            ? upstream.secondsBehind : null;
+        entry.replica_apply_stalled = (replicaApply && typeof replicaApply.stalled === 'boolean')
+            ? replicaApply.stalled : null;
+        entry.replica_apply_seconds = (replicaApply && Number.isFinite(replicaApply.seconds))
+            ? replicaApply.seconds : null;
     }
     return entry;
 }
@@ -269,7 +285,8 @@ function buildHealthEntry(syncService, mode, db, coin, network, dbType){
 // Degraded verdict for one /health row. Kept beside the builder so the probe's
 // contract is one readable predicate rather than a condition spread over a loop.
 function healthEntryDegraded(entry){
-    return entry.circuit === 'open' || entry.poll_error_count > 0 || entry.halted === true;
+    return entry.circuit === 'open' || entry.poll_error_count > 0 || entry.halted === true ||
+        entry.upstream_replica_stale === true || entry.replica_apply_stalled === true;
 }
 
 function clientMissingTables(syncService, chain, network, dbType){
@@ -712,6 +729,36 @@ function parseStrictUint(value, maxDigits = null){
     return Number.isSafeInteger(parsed) ? parsed : NaN;
 }
 
+function createSyncMetaSourceHandler(syncService, cfg){
+    return async (req, res) => {
+        if(cfg['SYNC_MODE'] !== 'server')
+            return res.status(403).json({ error: 'Transparency log only available in server mode', code: 'FORBIDDEN' });
+        if(req.params.dbType !== 'indexer')
+            return res.status(400).json({ error: 'Transparency log is indexer-only', code: 'BAD_REQUEST' });
+
+        const from = parseStrictUint(req.query.from);
+        const to = parseStrictUint(req.query.to);
+        const parsedLimit = parseStrictUint(req.query.limit);
+        if(!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from > to ||
+           Number.isNaN(parsedLimit) || parsedLimit === 0)
+            return res.status(400).json({ error: 'Invalid range or limit', code: 'BAD_REQUEST' });
+        const limit = Math.min(parsedLimit === null ? 100 : parsedLimit, 1000);
+
+        let { chain, network } = req.params;
+        let db = syncService.getDatabase(chain, network, 'indexer');
+        if(!db) return res.status(404).json({ error: 'Chain/network not found', code: 'NOT_FOUND' });
+
+        try {
+            let rows = await db.findSyncMetaRange(from, to, limit + 1);
+            let nextCursor = rows.length > limit ? rows[limit].block_index : null;
+            res.json({ rows: rows.slice(0, limit), next_cursor: nextCursor });
+        } catch(e){
+            console.error('[API error] /transparency/.../source:', e);
+            res.status(500).json({ error: 'Internal server error', code: 'INTERNAL_ERROR' });
+        }
+    };
+}
+
 function createApp(syncService, cfg, app = express()){
 
     // Must precede every limiter: they read req.ip, which express only derives
@@ -883,6 +930,7 @@ function createApp(syncService, cfg, app = express()){
             if(!rows || !rows.length) return res.status(404).json({ error: 'No checkpoints', code: 'NOT_FOUND' });
             res.json(serializeCheckpoint(rows[0]));
         } catch(e){
+            if(isSchemaGapError(e)) return res.status(404).json({ error: 'No checkpoints', code: 'NOT_FOUND' });
             console.error('[API error] /checkpoint/.../latest:', e);
             res.status(500).json({ error: 'Internal server error', code: 'INTERNAL_ERROR' });
         }
@@ -919,6 +967,7 @@ function createApp(syncService, cfg, app = express()){
             let rows = await db.findCheckpointsInRange(...checkpointScope(chain, network), from, to, CHECKPOINT_RANGE_LIMIT);
             res.json({ checkpoints: (rows || []).map(serializeCheckpoint) });
         } catch(e){
+            if(isSchemaGapError(e)) return res.json({ checkpoints: [] });
             console.error('[API error] /checkpoint/.../range:', e);
             res.status(500).json({ error: 'Internal server error', code: 'INTERNAL_ERROR' });
         }
@@ -939,6 +988,7 @@ function createApp(syncService, cfg, app = express()){
             if(!rows || !rows.length) return res.status(404).json({ error: 'No checkpoint at that height', code: 'NOT_FOUND' });
             res.json(serializeCheckpoint(rows[0]));
         } catch(e){
+            if(isSchemaGapError(e)) return res.status(404).json({ error: 'No checkpoint at that height', code: 'NOT_FOUND' });
             console.error('[API error] /checkpoint/:dbType/:chain/:network/:height:', e);
             res.status(500).json({ error: 'Internal server error', code: 'INTERNAL_ERROR' });
         }
@@ -1070,7 +1120,7 @@ function createApp(syncService, cfg, app = express()){
         try {
             // `chain` is the coin key (e.g. 'BTC'); the builder needs it to resolve the
             // frozen ACTIVATION_DELAY_BLOCKS for the in-place updated-rows channel.
-            await builder.streamIncrementalSnapshot(db, sinceBlock, res, chain, { skipLookups });
+            await builder.streamIncrementalSnapshot(db, sinceBlock, res, chain, { skipLookups, network });
         } catch(e){
             console.error('[API error] /snapshot/:dbType/:chain/:network/since/:blockHeight:', e);
             if(!res.headersSent)
@@ -1269,6 +1319,9 @@ function createApp(syncService, cfg, app = express()){
     // Transparency endpoints (indexer only)
     // Decoder DB doesn't have synthetic chain-of-state hashes, so the
     // transparency log doesn't apply. Decoder requests return 400.
+
+    app.get('/transparency/:dbType/:chain/:network/source', transparencyLimiter,
+        createSyncMetaSourceHandler(syncService, cfg));
 
     // GET /transparency/:dbType/:chain/:network/roots : transparency log entries
     app.get('/transparency/:dbType/:chain/:network/roots', transparencyLimiter, async (req, res) => {
@@ -1618,10 +1671,12 @@ function installCrashHandlers(){
 // The only message a subscriber sends is a small heartbeat, so inbound frames
 // are capped far below the ws 100 MiB default; an oversize frame closes the
 // connection with 1009 before it is buffered or parsed.
-const WS_SUBSCRIBER_MAX_PAYLOAD = 64 * 1024;
-
+// Accepted sockets are CappedWebSocket instances, a hard send-buffer ceiling
+// set well above the broadcaster's own stall-tolerant WS_BACKPRESSURE_MAX_BYTES
+// so it only fires on a subscriber that has stopped reading altogether.
 function createSubscriberWss(){
-    return new WebSocket.Server({ noServer: true, maxPayload: WS_SUBSCRIBER_MAX_PAYLOAD });
+    const backpressure = Number(cfg['WS_BACKPRESSURE_MAX_BYTES']) || 16 * 1024 * 1024;
+    return websocketServerFactories.subscriber({ WebSocket, backpressure });
 }
 
 async function startApi(){
@@ -1633,6 +1688,9 @@ async function startApi(){
     const app = express();
     createApp(syncService, cfg, app);
     const server = http.createServer(app);
+    server.requestTimeout = 30 * 1000;
+    server.headersTimeout = 15 * 1000;
+    server.connectionsCheckingInterval = 1000;
 
     const wss = createSubscriberWss();
 

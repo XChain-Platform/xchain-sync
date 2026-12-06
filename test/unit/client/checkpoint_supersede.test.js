@@ -22,8 +22,11 @@ const assert = require('assert');
 const crypto = require('crypto');
 const checkpoint = require('../../../src/checkpoint');
 const ClientSync = require('../../../src/client/sync');
+const gateRegistry = require('../../../src/consensus/gate_registry');
 
 const RULES_DIGEST = 'ab'.repeat(32);
+const CHECKPOINT_SUPERSEDE_KEY =
+    'checkpoint_supersede_activation.CHECKPOINT_SUPERSEDE_ACTIVATION';
 
 function makeSigner(){
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -99,12 +102,13 @@ describe('Checkpoint supersession @regression', function(){
 
     it('refuses supersession fields below the activation gate', function(){
         const signer = makeSigner();
+        const activation = gateRegistry.get(CHECKPOINT_SUPERSEDE_KEY)['BTC:testnet'];
         const cp = checkpointAt({
-            network: 'mainnet', block_index: 900123, checkpoint_seq: 417,
-            snapshot_block: 900120,
+            network: 'testnet', block_index: activation - 1, checkpoint_seq: 417,
+            snapshot_block: activation - 1,
         });
         sign(cp, signer);
-        cp.supersedes_from = 900000;
+        cp.supersedes_from = activation - 2;
         cp.rules_digest = RULES_DIGEST;
 
         assert.throws(() => checkpoint.canonicalCheckpoint(cp), /not active/);

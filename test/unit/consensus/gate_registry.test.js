@@ -44,10 +44,10 @@ describe('consensus gate registry', function () {
     it('names UNARMED instead of spelling its numeric sentinel in shared gate rows', function () {
         const rows = [
             ['shared_rows_1.js', 'archive_rollback_author_scope_activation.ARCHIVE_ROLLBACK_AUTHOR_SCOPE_ACTIVATION', 1],
-            ['shared_rows_5.js', 'xchain_bridge_activation.XCHAIN_BRIDGE_ACTIVATION', 5],
-            ['shared_rows_5.js', 'list_share_producer_activation.LIST_SHARE_PRODUCER_ACTIVATION', 1],
-            ['shared_rows_5.js', 'list_share_consumer_activation.LIST_SHARE_CONSUMER_ACTIVATION', 2],
-            ['shared_rows_5.js', 'list_meta_activation.LIST_META_ACTIVATION', 2],
+            ['shared_rows_5.js', 'xchain_bridge_activation.XCHAIN_BRIDGE_ACTIVATION', 1],
+            ['shared_rows_5.js', 'list_share_producer_activation.LIST_SHARE_PRODUCER_ACTIVATION', 0],
+            ['shared_rows_5.js', 'list_share_consumer_activation.LIST_SHARE_CONSUMER_ACTIVATION', 1],
+            ['shared_rows_5.js', 'list_meta_activation.LIST_META_ACTIVATION', 1],
         ];
         for (const [part, key, expected] of rows) {
             const source = fs.readFileSync(path.join(PARTS_DIR, part), 'utf8');

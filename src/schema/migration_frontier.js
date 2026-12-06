@@ -1,0 +1,132 @@
+/*********************************************************************
+ *
+ * Copyright © 2025–2026 Dankest, LLC
+ * Based on XChain Platform by Dankest, LLC – https://dankest.llc
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of XChain Platform. Licensed under the GNU Affero
+ * General Public License v3.0 or later; see LICENSE.md. A commercial
+ * license (without AGPL source-disclosure terms) is available -
+ * contact legal@dankest.llc.
+ *
+ *********************************************************************/
+
+'use strict';
+
+module.exports = {
+    indexer: {
+        through: '2026-12-05',
+        before: [
+            '2026-05-30-balances-composite-index.sql',
+            '2026-06-03-unique-full-column-index-addresses.sql',
+            '2026-06-13-attests-request-status-add-rejected.sql',
+            '2026-06-17-attests-drop-unique-request-id-version.sql',
+            '2026-06-19-index-tables-add-block-index.sql',
+            '2026-06-21-index-tables-block-index-secondary-idx.sql',
+            '2026-06-23-tokens-action-index-idx.sql',
+            '2026-06-23-validator-rewards-block-index-idx.sql',
+            '2026-06-26-cross-chain-settlements-block-index-idx.sql',
+            '2026-06-26-unstakes-cooldown-status-composite-idx.sql',
+            '2026-06-27-polls-weight-mode-add-quadratic-time-weighted.sql',
+            '2026-07-03-votes-append-only-unique-idx.sql',
+            '2026-07-05-contract-index-columns-nullable.sql',
+            '2026-07-05-polls-binding-callback-columns.sql',
+            '2026-07-07-tick-id-columns-nullable.sql',
+            '2026-07-10-contract-state-bin-key-index.sql',
+            '2026-07-13-balances-drop-redundant-address-id-index.sql',
+            '2026-07-15-markets-dedup-unique-pair.sql',
+            '2026-07-15-sweeps-drop-legacy-escrows-column.sql',
+            '2026-07-16-reposition-state-key-bin.sql',
+            '2026-07-17-attests-add-responsible-set-json.sql',
+            '2026-07-17-polls-callback-delay-columns.sql',
+            '2026-07-18-reward-tables-source-block-composite-idx.sql',
+            '2026-07-18-status-tables-status-action-composite-idx.sql',
+            '2026-07-19-anchor-actions-publisher-attestation-columns.sql',
+            '2026-07-19-events-reorg-marker-witness-columns.sql',
+            '2026-07-24-pubkeys-widen-uncompressed.sql',
+            '2026-07-26-bet-cancel-resolve-status-tables.sql',
+            '2026-07-28-escrow-leaf-journal-table.sql',
+            '2026-07-29-gated-files-threshold-and-publisher.sql',
+            '2026-07-30-attests-add-relay-origin-columns.sql',
+            '2026-08-10-bet-cancel-resolve-standalone-indexes.sql',
+            '2026-08-11-attests-relay-identity-index.sql',
+            '2026-08-12-validator-rewards-derive-block-index.sql',
+            '2026-08-13-contract-delegation-rotations-table.sql',
+            '2026-08-15-destroys-drop-unique-action-index.sql',
+            '2026-08-15-lists-add-memo.sql',
+            '2026-08-19-attest-validator-stats-surrogate-id.sql',
+            '2026-08-19-files-name-index.sql',
+            '2026-08-19-utf8mb4-index-memos-memo.sql',
+            '2026-08-19-utf8mb4-user-text-columns.sql',
+            '2026-08-24-validator-rewards-round-qualifier.sql',
+            '2026-08-26-prices-add-v2-batch-columns.sql',
+            '2026-08-28-anchor-actions-section-index-pk.sql',
+            '2026-08-30-rollcall-tables.sql',
+            '2026-09-02-utf8mb4-raw-wire-fields-not-null.sql',
+            '2026-09-02-utf8mb4-raw-wire-fields.sql',
+            '2026-09-03-attests-batch-action-index.sql',
+            '2026-09-03-attests-batch-chunk-columns.sql',
+            '2026-09-07-rollcall-gates.sql',
+            '2026-09-08-deploy-deferred-assembly.sql',
+            '2026-09-10-markets-native-coin-side.sql',
+            '2026-09-11-contract-meta-columns.sql',
+            '2026-09-12-bridge-tables.sql',
+            '2026-09-13-destroys-sends-leg-ordinal.sql',
+            '2026-09-30-list-share-tables.sql',
+            '2026-10-01-list-metas.sql',
+            '2026-10-01-list-transfers.sql',
+            '2026-10-06-resolved-block-idx.sql',
+            '2026-10-07-ledger-covering-index.sql',
+            '2026-10-08-token-bridge-fields.sql',
+            '2026-10-09-bet-edits.sql',
+            '2026-10-14-anchor-block-doge-and-checkpoint-block-idx.sql',
+            '2026-10-17-dispenser-statuses-dispenser-action-idx.sql',
+            '2026-10-17-dispensers-sweeps-column-order.sql',
+            '2026-10-17-ledger-address-tick-amount-index.sql',
+            '2026-10-18-anchor-actions-pre-archive-status.sql',
+            '2026-10-19-bridge-escrow-anchor-axis-checkpoint-idx.sql',
+            '2026-10-21-rollcall-actions.sql',
+            '2026-10-23-index-tickers-full-tick-prefix.sql',
+            '2026-11-01-index-memos-binary-collation.sql',
+            '2026-11-15-file-multipart-tables.sql',
+            '2026-11-16-mappings-actions-address-history-idx.sql',
+            '2026-11-16-price-snapshots-pair-status-ts-index.sql',
+            '2026-11-17-file-multipart-uncapped.sql',
+            '2026-11-19-pending-hub-pushes-widen-payload.sql',
+            '2026-11-19-vote-watermark-action-index-idx.sql',
+            '2026-12-01-state-tree-nodes-drop-child-indexes.sql',
+            '2026-12-03-attest-mirror-lap-position.sql',
+            '2026-12-03-deploy-chunk-bounded-read-index.sql'
+        ],
+        accounted: [
+            '2026-12-05-contract-delegation-slot-composite-idx.sql'
+        ],
+        hashes: {
+            '2026-12-05-contract-delegation-slot-composite-idx.sql': '7c99396b7a3f726c4e05b0545a36f3c5822e32cc4aa64f4b7ac857bd7cad6e0c'
+        },
+        // Index-only: 2026-12-05-contract-delegation-slot-composite-idx.sql adds non-unique secondary indexes on contract_delegations, contract_stakes and contract_unstakes.
+        indexOnly: [
+            '2026-12-05-contract-delegation-slot-composite-idx.sql'
+        ]
+    },
+    decoder: {
+        through: '2026-08-22',
+        before: [
+            '2026-05-28-unique-index-tables.sql',
+            '2026-06-02-widen-ids-to-bigint.sql',
+            '2026-06-13-dispensers-expiration-bigint.sql',
+            '2026-06-15-events-data-mediumtext.sql',
+            '2026-06-17-pubkeys-add-monotonic-id.sql',
+            '2026-07-24-pubkeys-widen-uncompressed.sql',
+            '2026-08-10-action-data-utf8mb4.sql'
+        ],
+        accounted: [
+            '2026-08-22-mempool-first-seen.sql'
+        ],
+        hashes: {
+            '2026-08-22-mempool-first-seen.sql':
+                '65baa4b8645ac2de43de0291a2e9d0bac3d8dce83f4884894e2da6d19683b729'
+        }
+    }
+};

@@ -195,6 +195,20 @@ class DbNodeStore {
     async put(nodeHashHex, leftHex, rightHex){
         await NODE_ROWS.insertNodeRow(this.db, nodeHashHex, leftHex, rightHex);
     }
+    async getMany(nodeHashHexes){
+        const found = new Map();
+        for(let i = 0; i < nodeHashHexes.length; i += 500){
+            const chunk = nodeHashHexes.slice(i, i + 500);
+            const rows = await this.db.doQueryStrict(
+                'SELECT node_hash, left_hash, right_hash FROM state_tree_nodes WHERE node_hash IN (' +
+                new Array(chunk.length).fill('?').join(', ') + ')', chunk);
+            for(const row of rows){
+                const hash = row.node_hash == null && chunk.length === 1 ? chunk[0] : row.node_hash;
+                found.set(hash, { left_hash: row.left_hash, right_hash: row.right_hash });
+            }
+        }
+        return found;
+    }
     // One statement per NODE_PUT_CHUNK rows, so a full 256-row path is two round
     // trips and every statement stays far inside max_allowed_packet (the sizing
     // is documented beside the constant).
@@ -209,6 +223,11 @@ class DbNodeStore {
 class MemoryNodeStore {
     constructor(){ this.map = new Map(); }
     async get(nodeHashHex){ return this.map.has(nodeHashHex) ? this.map.get(nodeHashHex) : null; }
+    async getMany(nodeHashHexes){
+        const found = new Map();
+        for(const hash of nodeHashHexes) if(this.map.has(hash)) found.set(hash, this.map.get(hash));
+        return found;
+    }
     async put(nodeHashHex, leftHex, rightHex){
         if(!this.map.has(nodeHashHex)) this.map.set(nodeHashHex, { left_hash: leftHex, right_hash: rightHex });
     }
@@ -219,8 +238,16 @@ class MemoryNodeStore {
 }
 
 // ---- Persistent SMT engine --------------------------------------------------
+// Values most recently supplied to update are optional proof-read hints. Keep
+// them instance-local and bounded just like the node cache; a missing hint only
+// disables the shortcut and never changes a proof.
+const SMT_LEAF_HINT_MAX = 200000;
+
 class PersistentSMT {
-    constructor(store){ this.store = store; }
+    constructor(store){
+        this.store = store;
+        this._leafHints = new Map();
+    }
 
     // Descend a key's path collecting the 256 siblings (hex, top-down). Returns
     // { siblings, oldLeaf } where oldLeaf is the current value leaf at the key
@@ -281,7 +308,14 @@ class PersistentSMT {
             cur = parent;
         }
         if(pending.length) await this.putBatch(pending);
+        const keyHex = M.toHex(keyBuf);
+        if(this._leafHints.has(keyHex) || this._leafHints.size < SMT_LEAF_HINT_MAX)
+            this._leafHints.set(keyHex, newLeafHexOrNull);
         return cur;
+    }
+
+    leafHint(keyBuf){
+        return this._leafHints.get(M.toHex(keyBuf));
     }
 
     // Build a fresh tree from a full leaf set (key hex -> leaf hex). Used for the

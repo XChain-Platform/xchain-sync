@@ -52,8 +52,8 @@
  *     block), keyed by cooldown_end_block in [fromBlock, toBlock]. Forward twin
  *     of ClientRollback's reverse status reset and cooldown_credits.js's forward
  *     refund-credit selection (same maturity-block key).
- *   - invalid_archive stamp on a surviving anchor_actions archive-head (v1/v6) parent
- *     row when the completing v2 chunk of its batch lands in this window and CRC
+ *   - invalid_archive stamp on a surviving archive parent-pick row (a v1 head
+ *     or v3 fold archive row) when the completing v2 chunk lands in this window and CRC
  *     fails. The parent's action_index is below the window, so the action-scoped
  *     stream misses it; this is keyed by the completing chunk's block_index instead.
  *     Forward twin of ClientRollback's reverse 'unverified' reset. status_id is not
@@ -94,7 +94,7 @@
  *
  ********************************************************************/
 
-const { ARCHIVE_HEAD_VERSIONS_SQL, ARCHIVE_CHUNK_HEIGHT_COL } = require('../consensus/state_hash');
+const { ARCHIVE_CHUNK_HEIGHT_COL } = require('../consensus/state_hash');
 const {
     DEACTIVATION_TABLES, SLASH_SPECS, ROTATION_TABLES, REQUEST_STATUS_TABLES,
     POLL_FINALIZE_TABLES, COOLDOWN_STATUS_TABLES, ATTEST_BATCH_HEAD_VERSION,
@@ -225,11 +225,12 @@ async function collectBetStatusRows(db, from, to, conn, acc){
     }
 }
 
-async function collectInvalidArchiveRows(db, from, to, conn, acc){
+async function collectInvalidArchiveRows(db, from, to, network, conn, acc){
     // 5. invalid_archive stamp on surviving anchor_actions archive-head parent rows
-    //    (v1 legacy, v6 publisher-bearing; ARCHIVE_HEAD_VERSIONS in stateHash.js). When
-    //    the final v2 chunk of a chunked archive batch lands and the reassembled blob
-    //    fails CRC, the parent is stamped 'invalid_archive' in place. Chunking spans
+    //    selected by the source parent-pick predicate: a v1 head, or the v3 fold
+    //    archive row with chain NULL at or above the network's DOGE fold floor. When
+    //    the final v2 chunk lands and the reassembled blob fails CRC, the parent is
+    //    stamped 'invalid_archive' in place. Chunking spans
     //    blocks by design, so the parent's action_index is in an earlier block and the
     //    action-scoped stream carries the chunk row but not the parent's flipped status.
     //    The self-join keyed on the completing chunk's height mirrors ClientRollback's
@@ -245,7 +246,7 @@ async function collectInvalidArchiveRows(db, from, to, conn, acc){
     //    this fix must be live BEFORE the state-hash flag day or the follower halts on
     //    a parent row it was never sent.
     try {
-        let anchorRows = await db.findInvalidArchiveHeadRows(from, to, conn);
+        const anchorRows = await db.findInvalidArchiveHeadRows(from, to, network, conn);
         add(acc, 'anchor_actions', anchorRows);
     } catch(e){
         if(!isSchemaGapError(e)) throw e;
@@ -335,15 +336,17 @@ async function collectCoinpayMatchRows(db, from, to, conn, acc){
 //                   when no coin is known) rather than scanning with a wrong delay
 //   conn            optional connection (so a snapshot's REPEATABLE READ view reads
 //                   the updated rows at the same height as the rest of the payload)
-async function collectUpdatedRows(db, fromBlock, toBlock, activationDelay, conn){
+//   network         required network name for the archive fold floor
+async function collectUpdatedRows(db, fromBlock, toBlock, activationDelay, conn, network){
     let from = Number(fromBlock);
     let to   = Number(toBlock);
+    const archiveNetwork = network || (db && db.network);
     let acc  = {};
     await collectDeactivationAndSlashRows(db, from, to, activationDelay, conn, acc);
     await collectRotationAndRequestRows(db, from, to, conn, acc);
     await collectPollAndCooldownRows(db, from, to, conn, acc);
     await collectBetStatusRows(db, from, to, conn, acc);
-    await collectInvalidArchiveRows(db, from, to, conn, acc);
+    await collectInvalidArchiveRows(db, from, to, archiveNetwork, conn, acc);
     await collectAttestBatchHeadRows(db, from, to, conn, acc);
     await collectTokenSupplyRows(db, from, to, conn, acc);
     await collectTokenEditRows(db, from, to, conn, acc);

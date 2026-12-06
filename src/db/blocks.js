@@ -48,6 +48,12 @@ module.exports = {
         return null;
     },
 
+    async getLastBlockHashRow(conn, opts){
+        let blockIndex = await this.getLastBlock(conn, opts);
+        if(blockIndex === null) return null;
+        return await this.getBlockHashRow(blockIndex, conn, opts);
+    },
+
     // Read the replication engine's own view of this node's freshness.
     // getLastBlock above reads the SERVED database, so on a node fronting a native
     // SQL replica the source and served heights are one failure domain: replication

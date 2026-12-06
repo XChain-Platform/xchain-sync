@@ -107,6 +107,17 @@ describe('replica SQL migrations', function(){
         assert.deepStrictEqual(db.calls[1].opts, { rethrow: true });
     });
 
+    it('drops both state-tree child indexes only when present', async function(){
+        const db = fakeDb();
+        const file = '2026-12-01-state-tree-nodes-drop-child-indexes.sql';
+        await db.runSqlMigrationStatement(file, 'state-tree-nodes-drop-idx-left-hash');
+        await db.runSqlMigrationStatement(file, 'state-tree-nodes-drop-idx-right-hash');
+        assert.deepStrictEqual(db.calls.map(c => c.sql), [
+            'ALTER TABLE `state_tree_nodes` DROP INDEX IF EXISTS `idx_left_hash`',
+            'ALTER TABLE `state_tree_nodes` DROP INDEX IF EXISTS `idx_right_hash`'
+        ]);
+    });
+
     it('refuses an unknown key and a file name outside the dated pattern', async function(){
         const db = fakeDb();
         await assert.rejects(() => db.runSqlMigrationStatement('2026-10-19-sync-state.sql', 'nope'), /key not found/);

@@ -23,12 +23,12 @@ const { makeSink, within, runIncremental } = require('./helpers/snapshot_run');
 const DB_NAME = 'xchain_sync_test_incr_abort';
 
 // Disconnect the response once `rowsIn` rows of `table` have been written.
-function disconnectMidTable(table, rowsIn) {
+function disconnectMidTable(table, rowsIn, disconnect) {
     const write = SnapshotStreamWriter.prototype.write;
     let seen = -1;
     SnapshotStreamWriter.prototype.write = function (chunk) {
         if (chunk === '"' + table + '":[') seen = 0;
-        else if (seen >= 0 && ++seen === rowsIn * 2) this._res.emit('close');
+        else if (seen >= 0 && ++seen === rowsIn * 2) disconnect();
         return write.call(this, chunk);
     };
     return () => { SnapshotStreamWriter.prototype.write = write; };
@@ -60,9 +60,9 @@ describe('Integration: incremental snapshot client abort mid-table', function ()
             rollbacks.push(done);
             return await done;
         };
-        const restore = disconnectMidTable('credits', 3);
+        const sink = makeSink();
+        const restore = disconnectMidTable('credits', 3, () => sink.emit('close'));
         try {
-            const sink = makeSink();
             await within(builder.streamIncrementalSnapshot(db, SINCE, sink), 10000, 'aborted snapshot');
             assert.strictEqual(rollbacks.length, 1, 'the read snapshot was not rolled back');
             await within(rollbacks[0], 10000, 'rollback behind the abandoned stream');

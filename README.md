@@ -4,8 +4,8 @@
 # XChain Sync
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.28.0-blue" alt="Version">
-  <img src="https://img.shields.io/badge/tests-4%2C285%2B%20passing-brightgreen" alt="Tests">
+  <img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/tests-4%2C463%2B%20passing-brightgreen" alt="Tests">
   <img src="https://img.shields.io/badge/node-%3E%3D22-green" alt="Node">
   <img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue" alt="License">
 </p>
@@ -109,8 +109,12 @@ HUB_PORT=10000
 Per-chain subscribe mode (client, indexer replicas only): `SYNC_MODE_<CHAIN>=infra-only`
 (e.g. `SYNC_MODE_DOGECOIN=infra-only`) subscribes with `?sync_mode=infra-only`, and the
 source then filters that chain's live blocks down to the infrastructure tables (stakes,
-delegations, validator_rewards, prices, reward_claims plus the index tables). Such a
-replica is deliberately incomplete, so it cannot run the apply-time verification gates
+delegations, validator_rewards, prices, reward_claims, the index tables, actions,
+their sparse repair journals, and the blocks/sync_meta durable tip markers). The tip
+markers let a restarted mirror resume after its last live block instead of replaying rows
+it already applied. A source upgrade is required; re-bootstrap a mirror once if its stored
+tip already trails rows received from the live stream. Such a replica is deliberately
+incomplete, so it cannot run the apply-time verification gates
 (`VERIFY_RECOMPUTE`, `VERIFY_STATE_HASH`, `VERIFY_STATE_COMMITMENT`, all default on):
 the client refuses to start in that combination and names the gates to set to `false`
 explicitly. Turning them off is DECLARED UNSAFE for any consensus-relevant replica; use
@@ -145,15 +149,15 @@ npm run api
 |---|---|
 | `npm run api` | Start the sync service |
 | `bin/run-db-tiers.sh` | Run the DB-backed tiers against a throwaway MariaDB it starts and drops |
-| `npm test` | Run unit tests (3,747 tests) |
+| `npm test` | Run unit tests (3,919 tests) |
 | `npm run ci` | Unit tests plus the security tier, exits on completion |
 | `npm run coverage` | Unit tests under `c8` coverage instrumentation |
 | `npm run test:boundary` | Boundary condition tests (consensus constants, 7 tests) |
-| `npm run test:regression` | Unit tests tagged `@regression` (1,265 tests) |
+| `npm run test:regression` | Unit tests tagged `@regression` (1,344 tests) |
 | `npm run test:smoke` | Smoke tests (server + client startup, config loading, 17 tests) |
-| `npm run test:integration` | Integration tests (requires MariaDB + running indexer, 144 tests) |
+| `npm run test:integration` | Integration tests (requires MariaDB + running indexer, 147 tests) |
 | `npm run test:e2e` | End-to-end tests (full server/client lifecycle, 77 tests) |
-| `npm run test:security` | Security tests (validation, injection, auth, 158 tests) |
+| `npm run test:security` | Security tests (validation, injection, auth, 161 tests) |
 | `npm run test:fuzz` | Fuzz tests (property-based via fast-check, 56 tests) |
 | `npm run test:fuzz:tier1` | Tier 1 fuzz (client applier, hash verifier, 25 tests) |
 | `npm run test:fuzz:tier2` | Tier 2 fuzz (rollback, server poller, hub client, 24 tests) |

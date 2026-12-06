@@ -28,6 +28,7 @@
 
 const WebSocket   = require('ws');
 const axios       = require('axios');
+const crypto      = require('crypto');
 const zlib        = require('zlib');
 const fs          = require('fs');
 const path        = require('path');
@@ -41,9 +42,12 @@ const { classDigests } = require('./state_hash_classes');
 const verifiedTip = require('./verified_tip');
 const haltPersistence = require('./halt_persistence');
 const sourceRetry = require('./source_retry');
+const catchUpAnchorGrace = require('./catch_up_anchor_grace');
+const catchUpFailover = require('./catch_up_failover');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { retroactiveCapBlocks, admitRetroactiveRewind } = require('./retroactive_admission');
 const replicatedTables = require('../schema/replicated_tables');
+const { parseCreateTableDdl } = require('../schema/create_table_ddl');
 const tableLifecycle = require('../table_lifecycle');
 const { isSchemaGapError } = require('../db/tables/schema_gap');
 const { SCHEMA_VERSION } = require('../schema/version');
@@ -81,6 +85,61 @@ const UNREAD_STATE_HALTS = new Set([
 const SCHEMA_TRANSIENT_ERRNO = 1205;  // ER_LOCK_WAIT_TIMEOUT
 const SCHEMA_TRANSIENT_MAX_RETRIES = 3;
 const SCHEMA_TRANSIENT_BASE_MS = 2000;
+const CHECKPOINT_FETCH_FAILED = Symbol('checkpoint-fetch-failed');
+const DEFAULT_SNAPSHOT_MAX_CONTENT = 536870912;
+const DISPENSERS_MAX_PAGES = 1000;
+
+function positiveSafeInteger(value, fallback){
+    return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function decodedBodyLength(body){
+    return Buffer.isBuffer(body) ? body.length : Buffer.byteLength(String(body));
+}
+
+function nextDispenserCursor(page, previousTx, previousAddr, source){
+    if(page.max_tx === undefined || page.max_tx === null ||
+       page.max_addr === undefined || page.max_addr === null)
+        throw new Error('Dispensers paging from ' + source + ' returned no cursor');
+    const tx = Number(page.max_tx);
+    const addr = Number(page.max_addr);
+    if(!Number.isSafeInteger(tx) || tx < 0 || !Number.isSafeInteger(addr) || addr < 0)
+        throw new Error('Dispensers paging from ' + source + ' returned an invalid cursor');
+    if(previousTx !== null && !(tx > previousTx || (tx === previousTx && addr > previousAddr)))
+        throw new Error('Dispensers paging from ' + source + ' made no cursor progress past ' +
+            previousTx + '/' + previousAddr);
+    return { tx, addr };
+}
+
+function decodeSnapshotBody(body, maxBytes, source){
+    if(!Buffer.isBuffer(body) || body.length < 2 || body[0] !== 0x1f || body[1] !== 0x8b)
+        return body;
+    const cap = Number.isSafeInteger(maxBytes) && maxBytes > 0
+        ? maxBytes : DEFAULT_SNAPSHOT_MAX_CONTENT;
+    try {
+        return zlib.gunzipSync(body, { maxOutputLength: cap });
+    } catch(e){
+        if(e && (e.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError)){
+            const error = new Error('Refused oversized gzip snapshot body from ' + source +
+                ' above ' + cap + ' bytes');
+            error.code = 'ERR_SNAPSHOT_INFLATE_TOO_LARGE';
+            throw error;
+        }
+        return body;
+    }
+}
+
+function bootstrapWindowMismatch(snapshotData, base){
+    if(!Number.isSafeInteger(base) || base < 0)
+        return { field: 'since_block', a: 'non-negative safe integer', b: base };
+    if(Object.hasOwn(snapshotData, 'since_block') &&
+       (!Number.isSafeInteger(snapshotData.since_block) || snapshotData.since_block !== base))
+        return { field: 'since_block', a: base, b: snapshotData.since_block };
+    if(Object.hasOwn(snapshotData, 'block_height') &&
+       (!Number.isSafeInteger(snapshotData.block_height) || snapshotData.block_height < base))
+        return { field: 'block_height', a: 'safe integer at or above ' + base, b: snapshotData.block_height };
+    return null;
+}
 
 // Permanent bootstrap exhaustion. start()-time throws already unwind to
 // SyncService's sync.start().catch(... process.exit(1)) restart contract on their
@@ -91,6 +150,11 @@ const SCHEMA_TRANSIENT_BASE_MS = 2000;
 // supervisor restart). A dedicated error type lets that catch distinguish the
 // unrecoverable case (handleWsChainError) and escalate it to the same exit.
 class BootstrapExhaustedError extends Error {}
+
+// How many recent heights keep their applying block quorum on record, so a forked
+// re-delivery that arrives a few blocks late is still weighed against it.
+const APPLIED_QUORUM_MEMORY = 64;
+const RECENT_DEEP_REORG_MEMORY = 64;
 
 // Is the decoder `dispensers` table due a wall-clock reconcile? The one term of the
 // reconcile decision that carries no cycle-counter side effect, so the recurring status
@@ -427,8 +491,9 @@ class ClientSync {
         // Per-chain subscribe mode: 'full' (default) or 'infra-only' (SYNC_MODE_<CHAIN>,
         // e.g. SYNC_MODE_DOGE=infra-only). Resolved ONCE here: the server filters an
         // infra-only subscriber's live blocks down to ServerPoller.infraTables (stakes,
-        // delegations, validator_rewards, prices, reward_claims + index tables), so the
-        // replica is deliberately incomplete and the apply-time VERIFY_* gates, which
+        // delegations, validator_rewards, prices, reward_claims, index tables, actions,
+        // repair journals, and blocks/sync_meta tip markers), so the replica is
+        // deliberately incomplete and the apply-time VERIFY_* gates, which
         // recompute consensus hashes / the state_hash / the SMT roots over the replica's
         // rows, cannot pass: the first filtered block would trip a DURABLE
         // local-recompute-divergence halt mislabelling a configured mode as corruption.
@@ -461,13 +526,17 @@ class ClientSync {
         this._streamWatchdogs = new Map();
         this._sourceLastWsEventAt = new Map();
         this._sourceLastReportedTip = new Map();
+        this._wsPendingEventCount = new Map();
+        this._wsPendingBytes = new Map();
         this._sourcesNeedingRecovery = new Set();
+        this._provenWsSources = new Set();
         this.lastAppliedBlock     = null;
         this.lastHashes           = null;
         this.lastKnownServerBlock = null;
         this._catchUpInFlight     = null;
         this._catchUpPending      = false;
         this._catchUpTipMoved     = false;
+        this._liveFollowCatchUpTimer = null;
 
         // Wall-clock of the last WebSocket event received from ANY source. Drives the
         // source_height_stale signal on /status: lastKnownServerBlock only advances on
@@ -485,6 +554,8 @@ class ClientSync {
         // Newest verified checkpoint block. Restored from sync_state at startup so a restart
         // cannot erase the strict-freshness base. null until the first anchor.
         this._lastVerifiedCheckpointSeq = this._lastVerifiedCheckpointBlock = null;
+        // Tip where the one-shot rootless catch-up grace began; undefined until read.
+        this._catchUpAnchorMark = undefined;
 
         // Truncated-replica join block. Set by bootstrapFromHeight when this chain
         // is seeded from a recent height (SYNC_BOOTSTRAP_DEPTH_*) rather than full
@@ -560,6 +631,7 @@ class ClientSync {
         // height: { votes: Set of sourceIndex, timer, event, rewind }. The delete side
         // follows the same quorum, timeout and strict rule as block application.
         this._pendingReorgs = new Map();
+        this._recentDeepReorgs = new Map();
 
         // Heights of source reorgs refused for lack of quorum under HASH_CONFIRM_STRICT.
         // The refused source's next block would otherwise land single-source through the
@@ -590,6 +662,13 @@ class ClientSync {
         this._evictedSources = new Set();   // sourceIndex
         this._sourceEvictThreshold = Math.max(1, Number(this.config['SOURCE_EVICT_THRESHOLD'] || 3));
         this._sourceStrikeWindow   = Math.max(1, Number(this.config['SOURCE_STRIKE_WINDOW'] || 200));
+
+        // The block quorums that applied recent heights: per height, the agreed row and the
+        // agreeing sources. acceptBlockQuorum drops the tally, so without this a forked
+        // re-delivery that arrives after the apply reads as an uncontested lone report
+        // (see refuteLateDissent). An entry counts only while that height's committed row
+        // still equals the agreed one; heights older than APPLIED_QUORUM_MEMORY are dropped.
+        this._appliedQuorums = new Map();   // blockIndex -> { members: [sourceIndex...], row }
 
         // Count of sources that agreed on the most recently applied block (for /status).
         this._lastSourcesAgreeing = null;
@@ -925,6 +1004,7 @@ class ClientSync {
         this.cancelReconnect(sourceIndex);
         this.forgetSourceRetry(sourceIndex);
         this._sourcesNeedingRecovery.delete(sourceIndex);
+        if(this._provenWsSources) this._provenWsSources.delete(sourceIndex);
         this._sourceStrikes.delete(sourceIndex);
         this.clearStreamWatchdog(sourceIndex);
         let ws = this.wsConns[sourceIndex];
@@ -1078,6 +1158,22 @@ class ClientSync {
     beginLiveFollow(){
         // The dispensers wall clock begins when live-follow begins.
         if(this.dbType === 'decoder') this._dispenserClockArmedAt = Date.now();
+        if(this._liveFollowCatchUpTimer){
+            clearInterval(this._liveFollowCatchUpTimer);
+            this._liveFollowCatchUpTimer = null;
+        }
+        if(this.dbType !== 'indexer'){
+            this.connectWebSockets();
+            return;
+        }
+        let catchUpInterval = Number(this.config['WS_STATUS_INTERVAL']);
+        if(!Number.isFinite(catchUpInterval) || catchUpInterval <= 0) catchUpInterval = 60000;
+        this._liveFollowCatchUpTimer = setInterval(() => {
+            if(!this.running || this._stopping || this._catchUpInFlight) return;
+            Promise.resolve(this.incrementalCatchUp(this.lastAppliedBlock + 1, true))
+                .catch(e => this.handleWsChainError(e));
+        }, catchUpInterval);
+        if(typeof this._liveFollowCatchUpTimer.unref === 'function') this._liveFollowCatchUpTimer.unref();
         this.connectWebSockets();
     }
 
@@ -1148,6 +1244,10 @@ class ClientSync {
         this.running = false;
         this._stopping = true;
         if(this._resolveStopSignal) this._resolveStopSignal();
+        if(this._liveFollowCatchUpTimer){
+            clearInterval(this._liveFollowCatchUpTimer);
+            this._liveFollowCatchUpTimer = null;
+        }
         this.cancelHaltPersistRetry();
         stopDivergenceApply(this);
         for(const timer of this._reconnectTimers.values()) clearTimeout(timer);
@@ -1158,6 +1258,7 @@ class ClientSync {
         this._sourceLastWsEventAt.clear();
         this._sourceLastReportedTip.clear();
         this._sourcesNeedingRecovery.clear();
+        if(this._provenWsSources) this._provenWsSources.clear();
         if(this._hbTimer){
             clearTimeout(this._hbTimer);
             this._hbTimer = null;
@@ -1316,6 +1417,7 @@ class ClientSync {
     collectSchemaTables(tables){
         let sourceTables = new Set();
         let pending = [];
+        const allowed = new Set(replicatedTables.getSchemaHealingTables(this.dbType));
         for(let tableName in tables){
             let createSql = tables[tableName];
             let idCheck = validation.validateIdentifier(tableName);
@@ -1323,14 +1425,20 @@ class ClientSync {
                 getLogger().error('Rejected table name from schema: ' + tableName + ' (' + idCheck.reason + ')');
                 continue;
             }
+            if(!allowed.has(tableName)){
+                getLogger().error('Rejected non-replicated table from schema: ' + tableName);
+                continue;
+            }
             sourceTables.add(tableName);
             if(!createSql) continue;
-            let ddlCheck = validation.validateDdl(createSql);
+            let ddlCheck = validation.validateCreateTableDdl(createSql, tableName);
+            // Execute the statement rebuilt from parsed tokens, never the remote text.
+            if(ddlCheck.valid) ddlCheck = parseCreateTableDdl(createSql, tableName, allowed);
             if(!ddlCheck.valid){
                 getLogger().error('Rejected DDL for table ' + tableName + ': ' + ddlCheck.reason);
                 continue;
             }
-            pending.push({ tableName, createSql });
+            pending.push({ tableName, createSql: ddlCheck.sql });
         }
         this._sourceTables = sourceTables;
         return pending;
@@ -1382,37 +1490,44 @@ class ClientSync {
         this.clearAllPendingReorgs();
     }
 
-    // Table and key of an upsert full-dump duplicate-key failure (errno 1062), or null
-    // for any other error. An upsert absorbs its own row's key collision, so a 1062 means
-    // the UPDATE leg moved a key (markets.id) onto a value another replica row holds.
+    // Table and key of an apply duplicate-key failure (errno 1062) the applier named, or
+    // null for any other error. An upsert absorbs its own row's key collision, so a 1062
+    // means the UPDATE leg moved a key (markets.id) onto a value another replica row
+    // holds. A plain insert (applyTable) that collides holds a row the source does not
+    // hold at that key, such as a transaction kept from an orphaned fork whose tx_index
+    // the source's chain reuses; the catch-up window can never land over it.
     upsertDuplicateKeyTarget(e){
-        if(!e || e.errno !== 1062 || typeof e.upsertTable !== 'string') return null;
+        if(!e || e.errno !== 1062) return null;
+        let table = typeof e.upsertTable === 'string' ? e.upsertTable
+            : typeof e.applyTable === 'string' ? e.applyTable : null;
+        if(table === null) return null;
         let m = /Duplicate entry '(.*?)' for key '([^']*)'/.exec(String(e.sqlMessage || e.message || ''));
-        return { table: e.upsertTable, entry: m ? m[1] : null, key: m ? m[2] : null };
+        return { table, entry: m ? m[1] : null, key: m ? m[2] : null };
     }
 
-    // Halt when an upsert full-dump fails on the same table and key twice with no
-    // successful apply between (id-space skew no retry can clear); a first hit retries.
+    // Halt when an apply fails on the same table and key twice with no successful apply
+    // between (a collision no retry can clear); a first hit retries.
     async noteUpsertDuplicateKey(source, e){
         let target = this.upsertDuplicateKeyTarget(e);
         if(!target) return false;
+        let kind = typeof e.upsertTable === 'string' ? 'Upsert full-dump' : 'Incremental apply';
         let id = target.table + '|' + target.key + '|' + target.entry;
         let repeat = (this._upsertDupKeyTarget === id);
         this._upsertDupKeyTarget = id;
         if(!repeat){
-            getLogger().warn('Upsert full-dump of ' + target.table + ' hit a duplicate key (' +
+            getLogger().warn(kind + ' of ' + target.table + ' hit a duplicate key (' +
                 target.entry + ' on ' + target.key + '); retrying once before halting');
             return false;
         }
         // Reset so a replica resumed after an operator clear gets its one retry again.
         this._upsertDupKeyTarget = null;
-        await this.haltOnUpsertDuplicateKey(source, target);
+        await this.haltOnUpsertDuplicateKey(source, target, kind);
         return true;
     }
 
     // Durable halt for a repeating upsert duplicate key: same recordHalt/isHalted
     // persistence and /status surface as the schema-apply halt, its own reason.
-    async haltOnUpsertDuplicateKey(source, target){
+    async haltOnUpsertDuplicateKey(source, target, kind){
         if(this._halted) return;
         let blockIndex = (this.lastAppliedBlock != null) ? this.lastAppliedBlock : 0;
         let detail = [target];
@@ -1436,16 +1551,6 @@ class ClientSync {
         for(let [, timer] of this._applyTimers) clearTimeout(timer);
         this._applyTimers.clear();
         this.clearAllPendingReorgs();
-    }
-
-    // True when a snapshot download aborted because the body outgrew the axios
-    // ceiling (SNAPSHOT_MAX_CONTENT). One definition for both the incremental
-    // fallback and the bootstrap halt, so the two can never disagree on what the
-    // size wall looks like.
-    isContentLengthOverflow(e){
-        if(!e) return false;
-        return e.code === 'ERR_FR_MAX_CONTENT_LENGTH_EXCEEDED' ||
-               !!(e.message && e.message.includes('maxContentLength'));
     }
 
     isLookupPageOverflow(e){
@@ -1509,7 +1614,7 @@ class ClientSync {
         this.clearAllPendingReorgs();
     }
 
-    async haltOnCatchUpTooLarge(source, sinceBlock, dbTip, cause){
+    async haltOnCatchUpTooLarge(source, sinceBlock, dbTip, cause, attempted){
         if(this._halted) return;
         let detail = [{
             limit_bytes: this.config['SNAPSHOT_MAX_CONTENT'] || null,
@@ -1519,7 +1624,8 @@ class ClientSync {
         }];
         this._halted = {
             blockIndex: dbTip, reason: 'catch-up-too-large',
-            mismatches: detail, sources: [source], at: new Date().toISOString()
+            mismatches: detail, sources: [...new Set([...(attempted || []), source])],
+            at: new Date().toISOString()
         };
         await this.persistHalt(this._halted);
         getLogger().error('================================================================');
@@ -1663,20 +1769,109 @@ class ClientSync {
             decompress: true,
             maxContentLength: this.config['SNAPSHOT_MAX_CONTENT']
         });
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try {
-                jsonStr = zlib.gunzipSync(jsonStr);
-            } catch(e){
-                // Axios may already have decompressed the response.
-            }
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
         try {
             return JSON.parse(jsonStr.toString());
         } catch(parseErr){
             throw new Error('Snapshot download truncated or corrupt from ' + source +
                 ' (JSON.parse failed; likely a network interruption mid-transfer): ' + parseErr.message);
         }
+    }
+
+    snapshotContentQuorumActive(snapshotData){
+        return this.sourceQuorumActive() && this.activeSourceCount() >= 3 &&
+            snapshotData && snapshotData.tables && typeof snapshotData.tables === 'object' &&
+            !Array.isArray(snapshotData.tables);
+    }
+
+    snapshotContentDigest(snapshotData){
+        const canonicalValue = value => {
+            if(value === null || typeof value !== 'object') return JSON.stringify(value);
+            if(Array.isArray(value)) return '[' + value.map(canonicalValue).join(',') + ']';
+            return '{' + Object.keys(value).sort().map(key =>
+                JSON.stringify(key) + ':' + canonicalValue(value[key])).join(',') + '}';
+        };
+        const hash = crypto.createHash('sha256');
+        hash.update(canonicalValue({
+            schema_version: snapshotData.schema_version,
+            block_height: snapshotData.block_height
+        }));
+        for(const table of Object.keys(snapshotData.tables).sort()){
+            const rows = snapshotData.tables[table];
+            hash.update(JSON.stringify(table));
+            if(!Array.isArray(rows)){
+                hash.update(canonicalValue(rows));
+                continue;
+            }
+            const xor = Buffer.alloc(32);
+            const sum = Buffer.alloc(32);
+            for(const row of rows){
+                const rowHash = crypto.createHash('sha256').update(canonicalValue(row)).digest();
+                let carry = 0;
+                for(let i = 31; i >= 0; i--){
+                    xor[i] ^= rowHash[i];
+                    const total = sum[i] + rowHash[i] + carry;
+                    sum[i] = total & 0xff;
+                    carry = total >>> 8;
+                }
+            }
+            hash.update(String(rows.length));
+            hash.update(xor);
+            hash.update(sum);
+        }
+        return hash.digest('hex');
+    }
+
+    async bootstrapSnapshotQuorum(snapshotSourceIndex, snapshotData){
+        if(!this.snapshotContentQuorumActive(snapshotData))
+            return { sourceIndex: snapshotSourceIndex, snapshotData };
+
+        const needed = this.effectiveQuorum();
+        const groups = new Map();
+        const addVote = (sourceIndex, candidate) => {
+            const digest = this.snapshotContentDigest(candidate);
+            let group = groups.get(digest);
+            if(!group){
+                group = { digest, sourceIndex, snapshotData: candidate, voters: [] };
+                groups.set(digest, group);
+            }
+            group.voters.push(sourceIndex);
+            return group;
+        };
+
+        let winner = addVote(snapshotSourceIndex, snapshotData);
+        if(winner.voters.length >= needed) return winner;
+
+        for(const sourceIndex of this.bootstrapPeerIndices(snapshotSourceIndex)){
+            try {
+                const candidate = await this.bootstrapDownloadSnapshot(this.sources[sourceIndex]);
+                if(!this.snapshotContentQuorumActive(candidate)){
+                    getLogger().warn('Bootstrap snapshot from ' + this.sources[sourceIndex] +
+                        ' is malformed and cannot vote in the content quorum');
+                    continue;
+                }
+                winner = addVote(sourceIndex, candidate);
+                if(winner.voters.length >= needed){
+                    for(const group of groups.values()){
+                        if(group.digest === winner.digest) continue;
+                        for(const dissenter of group.voters){
+                            getLogger().warn('Refusing bootstrap snapshot content from ' + this.sources[dissenter] +
+                                ': it disagrees with the ' + needed + '-source quorum at block ' +
+                                winner.snapshotData.block_height);
+                            this.strikeSource(dissenter, winner.snapshotData.block_height);
+                        }
+                    }
+                    return winner;
+                }
+            } catch(e){
+                getLogger().warn(util.format('Bootstrap snapshot content vote failed from ' +
+                    this.sources[sourceIndex] + ':', e));
+            }
+        }
+
+        throw new Error('Bootstrap snapshot content quorum not reached: no identical payload from ' +
+            needed + ' of ' + this.activeSourceCount() + ' active sources');
     }
 
     async bootstrapApplySnapshot(snapshotData, sourceIndex){
@@ -1741,7 +1936,7 @@ class ClientSync {
         // dispensers before its gated count check, so omit that table here.
         for(let i of candidates){
             const result = await this.verifyDecoderCompleteness(this.sources[i], this.lastAppliedBlock,
-                new Set(['dispensers']));
+                new Set(['dispensers']), { requireSnapshotHeight: true });
             if(result !== null) return true;
         }
         getLogger().warn('Decoder bootstrap cross-check could not read any alternate source for ' +
@@ -1790,8 +1985,19 @@ class ClientSync {
 
         getLogger().info('Downloading full snapshot from ' + source + '...');
         try {
-            const snapshotData = await this.bootstrapDownloadSnapshot(source);
+            let snapshotData = await this.bootstrapDownloadSnapshot(source);
             if(this._stopping) return 'stopped';
+            const quorum = await this.bootstrapSnapshotQuorum(sourceIndex, snapshotData);
+            snapshotData = quorum.snapshotData;
+            const sourceChanged = quorum.sourceIndex !== sourceIndex;
+            sourceIndex = quorum.sourceIndex;
+            source = this.sources[sourceIndex];
+            if(this._stopping) return 'stopped';
+            if(sourceChanged){
+                await this.fetchAndApplySchema(source);
+                if(this._stopping) return 'stopped';
+                if(this._halted) return false;
+            }
             const applyResult = await this.bootstrapApplySnapshot(snapshotData, sourceIndex);
             if(applyResult === 'blocked') return applyResult;
             if(!applyResult) return false;
@@ -1897,10 +2103,8 @@ class ClientSync {
             decompress: true,
             maxContentLength: this.config['SNAPSHOT_MAX_CONTENT']
         });
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
         try {
             return JSON.parse(jsonStr.toString());
         } catch(parseErr){
@@ -1909,41 +2113,46 @@ class ClientSync {
         }
     }
 
-    async applyBootstrapWindow(snapshotData, base, tip){
+    async applyBootstrapWindow(snapshotData, base, tip, source){
         const activationHeight = (typeof snapshotData.block_height === 'number')
             ? snapshotData.block_height : tip;
         if(await this.checkTrainActivation(activationHeight)) return false;
 
-        // since_block is the exact bound served; base is the requested fallback.
-        const servedBase = (typeof snapshotData.since_block === 'number') ? snapshotData.since_block : base;
+        const mismatch = bootstrapWindowMismatch(snapshotData, base);
+        if(mismatch){
+            await this.haltOnDivergence(base, [mismatch],
+                [source || this.primarySource()], 'bootstrap-since-block-mismatch');
+            return false;
+        }
+        // Pin the durable verification floor to the locally requested boundary.
         const previousPosture = {
             base: this._bootstrapBase,
             verifiedTip: this._verifiedTip,
             persistedVerifiedTip: this._persistedVerifiedTip
         };
         const result = await this.withApplyLock(async () => {
-            if(this.incrementalCatchUpBlocked(servedBase)) return 'blocked';
+            if(this.incrementalCatchUpBlocked(base)) return 'blocked';
             if(this.tracksVerifiedTip() && this._verifiedTip === undefined){
                 await this.loadVerifiedTip();
                 previousPosture.verifiedTip = this._verifiedTip;
                 previousPosture.persistedVerifiedTip = this._persistedVerifiedTip;
             }
-            if(this.incrementalCatchUpBlocked(servedBase)) return 'blocked';
-            this._bootstrapBase = servedBase;
+            if(this.incrementalCatchUpBlocked(base)) return 'blocked';
+            this._bootstrapBase = base;
             try {
                 await this.persistBootstrapBase(this._bootstrapBase, { rethrow: true });
             } catch(e){
                 await this.restoreBootstrapWindowPosture(previousPosture);
                 throw e;
             }
-            if(this.incrementalCatchUpBlocked(servedBase)){
+            if(this.incrementalCatchUpBlocked(base)){
                 await this.restoreBootstrapWindowPosture(previousPosture);
                 return 'blocked';
             }
             // The join block's hashes arrive verbatim (it has no predecessor here), so the
             // marker sits on it before the window lands; every block above it is walked.
             await this.adoptVerifiedTip(this._bootstrapBase, { strict: true });
-            if(this.incrementalCatchUpBlocked(servedBase)){
+            if(this.incrementalCatchUpBlocked(base)){
                 await this.restoreBootstrapWindowPosture(previousPosture);
                 return 'blocked';
             }
@@ -2011,7 +2220,7 @@ class ClientSync {
         // table is still empty: leave it out of the count check rather than blame the snapshot.
         let reconciled = await this.reconcileDispensers(source) === true;
         await this.verifyDecoderCompleteness(source, this.lastAppliedBlock,
-            reconciled ? undefined : new Set(['dispensers']));
+            reconciled ? undefined : new Set(['dispensers']), { requireSnapshotHeight: true });
     }
 
     logBootstrapFromHeightComplete(){
@@ -2040,7 +2249,7 @@ class ClientSync {
 
         const snapshotData = await this.fetchBootstrapWindow(source, base);
         if(this._stopping) return 'stopped';
-        const applyResult = await this.applyBootstrapWindow(snapshotData, base, tip);
+        const applyResult = await this.applyBootstrapWindow(snapshotData, base, tip, source);
         if(applyResult !== true) return applyResult;
         if(retryState) retryState.committedSource = source;
 
@@ -2088,15 +2297,13 @@ class ClientSync {
     }
 
     parseLookupPage(response, source, table, expected){
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
         let page;
         try {
             page = JSON.parse(jsonStr.toString());
         } catch(parseErr){
-            throw new Error('Snapshot download truncated or corrupt from ' + source +
+            throw this.corruptSnapshotBodyError('Snapshot download truncated or corrupt from ' + source +
                 ' (lookup page for ' + table + ' failed JSON.parse; likely a network interruption mid-transfer): ' +
                 parseErr.message);
         }
@@ -2180,7 +2387,9 @@ class ClientSync {
         return true;
     }
 
-    async healTailLookupsBeforeWalk(source, committedTip){
+    // A catch-up pass passes its `attempted` set so a refusal that a peer can serve
+    // rethrows into the pass's failover instead of holding the replica.
+    async healTailLookupsBeforeWalk(source, committedTip, attempted){
         if(!this.tracksVerifiedTip() || this._truncatedDepth < 1 ||
            !Number.isInteger(committedTip) || committedTip < 0 || !source) return 'ok';
         try {
@@ -2190,6 +2399,7 @@ class ClientSync {
             const paged = await this.syncLookupTablesPaged(source, { tip: committedTip }, guard);
             return paged === false ? 'moved' : 'ok';
         } catch(e){
+            if(attempted && this.catchUpFailoverPeer(source, e, committedTip, attempted) !== null) throw e;
             if(this.isLookupPageOverflow(e)) await this.haltOnLookupPageTooLarge(source, e);
             else getLogger().warn(util.format('Lookup heal before verified-tail walk failed for ' +
                 this.chain + '/' + this.network + '/' + this.dbType + '; holding the replica:', e));
@@ -2231,14 +2441,20 @@ class ClientSync {
     // means "a reorg event was lost" became routine noise plus a redundant catch-up
     // that 404s at since = tip+1.
     //
-    // Call it AFTER any lookup re-page: until those index_* rows land, getBlockHashRow
-    // resolves NULL through a LEFT JOIN miss. A null row is not stored - lastHashes is
-    // left on the older block rather than nulled. The gap check reads only the height,
-    // so it keeps working whichever hashes the pair holds.
+    // Call it AFTER any lookup re-page. A LEFT JOIN miss returns a row with null hash
+    // fields, which the head guards treat as no evidence. An absent row or failed read
+    // clears lastHashes because stale hashes from another block would make an honest
+    // tip re-delivery look like a fork.
     async refreshTipHashes(){
         if(typeof this.lastAppliedBlock !== 'number') return;
-        let hashes = await this.db.getBlockHashRow(this.lastAppliedBlock);
-        if(hashes !== null) this.lastHashes = hashes;
+        try {
+            this.lastHashes = await this.db.getBlockHashRow(
+                this.lastAppliedBlock, null, { rethrow: true });
+        } catch(e){
+            this.lastHashes = null;
+            getLogger().warn('Could not refresh tip hashes at block ' + this.lastAppliedBlock +
+                '; treating the tip hash as unresolved: ' + (e && e.message ? e.message : String(e)));
+        }
     }
 
     strictPendingConfirmationHeights(){
@@ -2269,7 +2485,7 @@ class ClientSync {
     // A concurrent live apply can still advance that tip during the download, or
     // another path can halt or strict-gate the client, so the snapshot apply
     // re-checks both conditions under the shared apply lock.
-    async incrementalCatchUp(sinceBlock){
+    async incrementalCatchUp(sinceBlock, refreshCurrentTip){
         if(this._stopping) return;
         if(this.incrementalCatchUpBlocked(sinceBlock)) return;
         // Serialize catch-ups so two never apply overlapping ranges. A request that
@@ -2289,7 +2505,7 @@ class ClientSync {
                 this._catchUpTipMoved = false;
                 if(this._stopping || this.incrementalCatchUpBlocked(sinceBlock)) break;
                 let before = this.lastAppliedBlock;
-                await this.runIncrementalCatchUp();
+                await this.runIncrementalCatchUp(refreshCurrentTip);
                 // Always make the first pass; re-run only if another trigger arrived
                 // during this pass AND the pass actually advanced the tip AND we're
                 // still live. The progress gate is essential: without it, a catch-up
@@ -2308,7 +2524,7 @@ class ClientSync {
         return this._catchUpInFlight;
     }
 
-    async downloadIncrementalCatchUp(source, sinceBlock){
+    async downloadIncrementalCatchUp(source, sinceBlock, omitLookupPaging){
         getLogger().info('Incremental catch-up from block ' + sinceBlock + '...');
         // Sync append-only lookups separately for bounded replicas so the block
         // snapshot stays below the content limit. The local maximum id acts as
@@ -2318,7 +2534,7 @@ class ClientSync {
         // Their normal incremental window stays bounded without a separate paging
         // pass, preserving the single-request path for those chains.
         let skipLookups = this._truncatedDepth >= 1;
-        if(skipLookups){
+        if(skipLookups && !omitLookupPaging){
             await this.syncLookupTablesPaged(source);
         }
 
@@ -2342,10 +2558,8 @@ class ClientSync {
         // Accept both plain JSON buffers and gzip-compressed buffers. A failed gzip
         // probe leaves the original bytes intact so the JSON parser can decide
         // whether the source returned a valid uncompressed snapshot.
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
 
         // Convert parse failures into a source-specific transfer error. A response
         // interrupted in transit often reaches this point as a syntactically
@@ -2354,13 +2568,85 @@ class ClientSync {
         try {
             snapshotData = JSON.parse(jsonStr.toString());
         } catch(parseErr){
-            throw new Error('Snapshot download truncated or corrupt from ' + source +
+            throw this.corruptSnapshotBodyError('Snapshot download truncated or corrupt from ' + source +
                 ' (JSON.parse failed; likely a network interruption mid-transfer): ' + parseErr.message);
         }
         return { snapshotData, skipLookups };
     }
 
-    applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip){
+    syncMetaRepairFloor(tip){
+        if(!this.syncMetaWindowArmed()) return 0;
+        const keep = parseInt(this.config['SYNC_META_RETENTION_BLOCKS'], 10);
+        const height = Number(tip);
+        if(!Number.isSafeInteger(height)) return 0;
+        return Math.max(0, height - keep + 1);
+    }
+
+    async downloadSyncMetaRepairRows(source, startBlock, endBlock){
+        let cursor = startBlock;
+        let rows = [];
+        let lastBlock = startBlock - 1;
+        while(cursor <= endBlock){
+            let url = source + '/transparency/indexer/' + encodeURIComponent(this.chain) + '/' +
+                encodeURIComponent(this.network) + '/source?from=' + cursor + '&to=' + endBlock + '&limit=1000';
+            let response = await axios.get(url, {
+                headers: this.upstreamHeaders(),
+                timeout: 300000,
+                maxContentLength: this.config['SNAPSHOT_MAX_CONTENT']
+            });
+            let body = response && response.data;
+            if(!body || !Array.isArray(body.rows))
+                throw new Error('Malformed sync_meta repair page from ' + source);
+            for(let row of body.rows){
+                let block = Number(row && row.block_index);
+                if(!Number.isSafeInteger(block) || block < cursor || block > endBlock || block <= lastBlock)
+                    throw new Error('Malformed sync_meta repair row from ' + source);
+                rows.push(row);
+                lastBlock = block;
+            }
+            if(body.next_cursor === null || body.next_cursor === undefined) break;
+            let next = Number(body.next_cursor);
+            if(!Number.isSafeInteger(next) || next <= cursor || next > endBlock)
+                throw new Error('Malformed sync_meta repair cursor from ' + source);
+            cursor = next;
+        }
+        return rows;
+    }
+
+    async repairChangedSyncMeta(source, changedEpochs, tip, reorgGeneration){
+        if(this.dbType !== 'indexer' || !changedEpochs || changedEpochs.length === 0) return true;
+        let floor = this.syncMetaRepairFloor(tip);
+        let repairs = [];
+        for(let epoch of changedEpochs){
+            let startBlock = Math.max(Number(epoch.start_block), floor);
+            let endBlock = Number(epoch.end_block);
+            if(!Number.isSafeInteger(startBlock) || !Number.isSafeInteger(endBlock) || endBlock < startBlock)
+                continue;
+            repairs.push({
+                startBlock,
+                endBlock,
+                rows: await this.downloadSyncMetaRepairRows(source, startBlock, endBlock)
+            });
+        }
+        return await this.withApplyLock(async () => {
+            if(reorgGeneration !== this._reorgGeneration) return false;
+            for(let repair of repairs)
+                await this.applier.replaceSyncMetaRange(repair.startBlock, repair.endBlock, repair.rows);
+            return true;
+        });
+    }
+
+    async repairChangedSyncMetaAfterCatchUp(source, applyResult, tip){
+        if(!applyResult || applyResult.status !== 'applied') return false;
+        let repaired = await this.repairChangedSyncMeta(
+            source, applyResult.changedMerkleEpochs, tip, applyResult.reorgGeneration);
+        if(repaired) return false;
+        this._catchUpPending = true;
+        this._catchUpTipMoved = true;
+        return true;
+    }
+
+    applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip, applySnapshot){
         return this.withApplyLock(async () => {
             if(this.incrementalCatchUpBlocked(sinceBlock)) return 'blocked';
             let currentTip = await this.db.getLastBlock(null, { rethrow: true });
@@ -2371,8 +2657,10 @@ class ClientSync {
             // the tip, so the pass-level hold cannot see it; nothing applies above it.
             if(this.liveVerifyPendingAtOrBelow(currentTip)) return 'pending';
             if(currentTip === dbTip){
-                await this.applier.applyIncrementalSnapshot(snapshotData);
-                return { status: 'applied', reorgGeneration: this._reorgGeneration };
+                const apply = applySnapshot || (data => this.applier.applyIncrementalSnapshot(data));
+                const applied = await apply(snapshotData);
+                return { status: 'applied', reorgGeneration: this._reorgGeneration,
+                    changedMerkleEpochs: applied && applied.changedMerkleEpochs };
             }
             getLogger().info('Skipping incremental catch-up from block ' + sinceBlock +
                 ': committed tip moved from ' + dbTip + ' to ' + currentTip + ' during download');
@@ -2449,6 +2737,10 @@ class ClientSync {
         // numeric terminal height, keeping live-event gap checks aligned with the database.
         this._upsertDupKeyTarget = null;
 
+        const repairTip = (typeof snapshotData.block_height === 'number')
+            ? snapshotData.block_height : dbTip;
+        if(await this.repairChangedSyncMetaAfterCatchUp(source, applyResult, repairTip)) return true;
+
         if(await this.repageAndFinalizeCatchUp(source, snapshotData, skipLookups, applyResult)) return true;
 
         // Keep the cached hashes at the applied height before live events read them.
@@ -2502,7 +2794,7 @@ class ClientSync {
             reconciled ? null : new Set(['dispensers']));
     }
 
-    async handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip){
+    async handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip, attempted){
         if(this._truncatedDepth >= 1){
             if(this.incrementalCatchUpBlocked(sinceBlock)) return;
             let freshTip;
@@ -2512,11 +2804,11 @@ class ClientSync {
                 getLogger().error(util.format('Catch-up size fallback could not re-read the committed tip; halting:',
                     tipError));
                 await this.haltOnCatchUpTooLarge(source, sinceBlock,
-                    Number.isInteger(dbTip) ? dbTip : 0, error);
+                    Number.isInteger(dbTip) ? dbTip : 0, error, attempted);
                 return;
             }
             if(freshTip !== null){
-                await this.haltOnCatchUpTooLarge(source, sinceBlock, freshTip, error);
+                await this.haltOnCatchUpTooLarge(source, sinceBlock, freshTip, error, attempted);
                 return;
             }
             getLogger().warn('Incremental catch-up payload too large at sinceBlock ' + sinceBlock +
@@ -2531,17 +2823,26 @@ class ClientSync {
         await this.bootstrapFromSnapshot();
     }
 
-    async handleIncrementalCatchUpFailure(source, sinceBlock, error, dbTip){
+    async handleIncrementalCatchUpFailure(source, sinceBlock, error, dbTip, refreshCurrentTip, attempted){
         // Separate response-cap failures from ordinary transport and apply failures.
         // A deeply lagged replica cannot reduce an already oversized catch-up window
         // by retrying the identical request.
         if(this.isLookupPageOverflow(error)){
+            if(await this.failOverCatchUp(source, sinceBlock, error, dbTip,
+                refreshCurrentTip, attempted)) return;
             if(this.incrementalCatchUpBlocked(sinceBlock)) return;
             await this.haltOnLookupPageTooLarge(source, error);
             return;
         }
-        if(this.isContentLengthOverflow(error))
-            return this.handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip);
+        if(this.isContentLengthOverflow(error)){
+            if(await this.failOverCatchUp(source, sinceBlock, error, dbTip,
+                refreshCurrentTip, attempted)) return;
+            return this.handleCatchUpContentLengthOverflow(source, sinceBlock, error, dbTip, attempted);
+        }
+
+        // A source that refuses the pass must not hold back a replica that a peer
+        // reports it can advance.
+        if(await this.failOverCatchUp(source, sinceBlock, error, dbTip, refreshCurrentTip, attempted)) return;
 
         // A 404 means the queried source holds no rows at or past this height: the replica
         // is current or that source is behind. It logs one warn line instead of an error
@@ -2568,8 +2869,8 @@ class ClientSync {
 
     // Names the highest tip another active source has reported above the committed tip,
     // since the line must not call the replica current when a peer reports otherwise.
-    // Reported tips are self-asserted and catch-up asks only the queried source, so the
-    // line states what was observed and sets no failover or state.
+    // Failover has already tried every such peer by the time this runs, so the line
+    // states what was observed and sets no state.
     logCatchUpNotFound(source, sinceBlock, dbTip){
         let ahead = null;
         for(const i of this.activeSourceIndices()){
@@ -2584,7 +2885,7 @@ class ClientSync {
         }
         getLogger().warn('Incremental catch-up from block ' + sinceBlock + ' found nothing newer on ' +
             source + ' (404) while ' + ahead.source + ' reports tip ' + ahead.tip + ' above the committed tip ' +
-            dbTip + '; catch-up asked only ' + source + ' and does not fail over to another source.');
+            dbTip + '; every active source reporting a higher tip refused this pass.');
     }
 
     // A post-commit verification failure deliberately leaves the in-memory cursor
@@ -2638,12 +2939,13 @@ class ClientSync {
     // A block committed and never verified (a recompute that errored, a process
     // stopped mid-verification, a cleared halt) recomputes here first, so the
     // range below cannot bury it. Returns false when the pass must stop.
-    async prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard){
+    async prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard, source, attempted){
         if(dbTip === null){
             this.startVerifiedTipBelow(sinceBlock);
             return true;
         }
-        const healed = await this.healTailLookupsBeforeWalk(this.primarySource(), dbTip);
+        const healed = await this.healTailLookupsBeforeWalk(source || this.primarySource(), dbTip,
+            attempted || new Set());
         if(healed !== 'ok'){
             if(healed === 'moved'){
                 this._catchUpPending = true;
@@ -2681,11 +2983,38 @@ class ClientSync {
         this._catchUpTipMoved = true;
     }
 
-    async runIncrementalCatchUp(){
-        // Use one active preferred source for the entire pass so download, recovery,
-        // and optional verification share one upstream identity. An empty source list
-        // leaves the replica untouched and lets later triggers retry.
-        let source = this.primarySource();
+    async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip){
+        let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
+            source, sinceBlock, refreshCurrentTip);
+        if(refreshCurrentTip && snapshotData.block_height === dbTip){
+            const rows = (snapshotData.tables && snapshotData.tables.merkle_epochs) || [];
+            if(rows.length === 0) return null;
+            const epochSnapshot = {
+                schema_version: snapshotData.schema_version,
+                block_height: dbTip,
+                since_block: dbTip,
+                tables: { merkle_epochs: rows }
+            };
+            const applyResult = await this.applyIncrementalCatchUpUnderLock(
+                epochSnapshot,
+                dbTip,
+                dbTip,
+                data => this.applier.applyMerkleEpochsRefresh(data.schema_version, data.tables.merkle_epochs)
+            );
+            await this.repairChangedSyncMetaAfterCatchUp(source, applyResult, dbTip);
+            return null;
+        }
+        if(refreshCurrentTip){
+            sinceBlock = dbTip + 1;
+            ({ snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(source, sinceBlock));
+        }
+        return { snapshotData, skipLookups, sinceBlock };
+    }
+
+    async runIncrementalCatchUp(refreshCurrentTip, sourceOverride, attempted){
+        // Use one source (preferred, or the failover peer) for the whole pass so download,
+        // recovery, and verification share one upstream. No source: later triggers retry.
+        let source = sourceOverride || this.primarySource();
         if(!source) return;
 
         // Keep the resume values outside the try body because failure handling reports
@@ -2706,13 +3035,17 @@ class ClientSync {
             // event callers do not catch a rejection escaping the in-flight runner.
             const cursorGuard = { rowGeneration: this.rowGeneration(), reorgGeneration: this._reorgGeneration };
             dbTip = await this.db.getLastBlock(null, { rethrow: true });
-            sinceBlock = (dbTip === null ? 0 : dbTip) + 1;
+            sinceBlock = refreshCurrentTip && dbTip !== null ? dbTip : (dbTip === null ? 0 : dbTip) + 1;
 
-            if(!(await this.prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard))) return;
+            if(!(await this.prepareCatchUpFromTip(dbTip, sinceBlock, cursorGuard, source, attempted))) return;
 
-            // Preserve the server's inclusive since-bound by starting one block after
-            // the committed tip. A null tip maps to block one through the zero seed.
-            let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(source, sinceBlock);
+            // A periodic live refresh includes the committed tip so its full-dump epoch
+            // rows can converge; ordinary catch-up keeps the inclusive boundary above it.
+            const downloaded = await this.downloadIncrementalCatchUpPass(
+                source, sinceBlock, dbTip, refreshCurrentTip);
+            if(!downloaded) return;
+            const { snapshotData, skipLookups } = downloaded;
+            sinceBlock = downloaded.sinceBlock;
 
             // Stop immediately when activation or fork handling consumes the pass.
             // Both checks occur before any later verification or decoder reconciliation.
@@ -2733,7 +3066,7 @@ class ClientSync {
         } catch(error){
             // Await recovery through the returned promise so fallback bootstraps and a
             // possible schema-heal retry retain their original completion semantics.
-            return this.handleIncrementalCatchUpFailure(source, sinceBlock, error, dbTip);
+            return this.handleIncrementalCatchUpFailure(source, sinceBlock, error, dbTip, refreshCurrentTip, attempted);
         }
     }
 
@@ -2989,7 +3322,8 @@ class ClientSync {
             let url = source + '/status/' + this.dbType + '/' + this.chain + '/' + this.network;
             let response = await axios.get(url, { headers: this.upstreamHeaders(), timeout: 10000 });
             let remoteStatus = response.data;
-            if(opts && opts.requireEqualHeight && remoteStatus && remoteStatus.block_height != null &&
+            let requireEqualHeight = opts && (opts.requireEqualHeight || opts.requireSnapshotHeight);
+            if(requireEqualHeight && remoteStatus && remoteStatus.block_height != null &&
                Number(remoteStatus.block_height) !== Number(blockHeight)){
                 getLogger().info('Decoder completeness sweep skipped: source at ' + remoteStatus.block_height +
                     ', replica at ' + blockHeight);
@@ -2997,7 +3331,7 @@ class ClientSync {
             }
             // The sweep also needs counts read at that height: counts taken past it would
             // read as a hole to repair, and a null return leaves the tracked gaps unaged.
-            if(opts && opts.requireEqualHeight && !this.remoteCountsAtHeight(remoteStatus, blockHeight)){
+            if(requireEqualHeight && !this.remoteCountsAtHeight(remoteStatus, blockHeight)){
                 getLogger().info('Decoder completeness sweep skipped: source counts read at ' +
                     this.remoteTableCountsHeight(remoteStatus) + ', replica at ' + blockHeight);
                 return null;
@@ -3171,10 +3505,8 @@ class ClientSync {
     }
 
     parseRepairTableResponse(response, source, table){
-        let jsonStr = response.data;
-        if(Buffer.isBuffer(jsonStr)){
-            try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-        }
+        let jsonStr = decodeSnapshotBody(response.data,
+            this.config['SNAPSHOT_MAX_CONTENT'], source);
         let payload;
         try {
             payload = JSON.parse(jsonStr.toString());
@@ -3679,8 +4011,10 @@ class ClientSync {
     // monotonic id; the decoder soft-expires then hard-purges rows), so a truncated
     // bootstrap never seeds it and an incremental catch-up lets it drift. The source
     // serves the whole table in one statement-consistent response (the has_more walk
-    // stays so a source that still pages completes too), then an atomic replace
-    // (ClientApplier.applyDispensersReplace) converges it. Decoder-only, best-effort:
+    // stays so a source that still pages completes too). Paging must advance a numeric
+    // cursor and stays within one response-size budget and a fixed page count. Every
+    // bound throws because returning a partial dump would delete unfetched rows. The
+    // atomic replace (ClientApplier.applyDispensersReplace) converges it. Decoder-only, best-effort:
     // any fetch/parse failure aborts WITHOUT touching the local table. Every page is
     // checked against SCHEMA_VERSION like the lookup-page and snapshot channels, so a
     // code-version mismatch aborts before the replace (the status-tick caller has no
@@ -3703,16 +4037,21 @@ class ClientSync {
     async fetchDispensersDump(source, expected){
         let all = [], afterTx = null, afterAddr = null;
         let anchor = { mode: null, height: null, hash: null };
-        for(let guard = 0; guard < 1000000; guard++){
+        let totalBytes = 0, complete = false;
+        const maxBytes = positiveSafeInteger(
+            this.config['SNAPSHOT_MAX_CONTENT'], DEFAULT_SNAPSHOT_MAX_CONTENT);
+        for(let pageNumber = 0; pageNumber < DISPENSERS_MAX_PAGES; pageNumber++){
             let url = source + '/snapshot-dispensers/' + this.dbType + '/' + this.chain + '/' + this.network +
                 (afterTx !== null ? '?after_tx=' + afterTx + '&after_addr=' + afterAddr : '');
             let response = await axios.get(url, { headers: ClientSync.prototype.upstreamHeaders.call(this),
                 responseType: 'arraybuffer', timeout: 300000, decompress: true,
                 maxContentLength: this.config['SNAPSHOT_MAX_CONTENT'] });
-            let jsonStr = response.data;
-            if(Buffer.isBuffer(jsonStr)){
-                try { jsonStr = zlib.gunzipSync(jsonStr); } catch(e){}
-            }
+            let jsonStr = decodeSnapshotBody(response.data,
+                this.config['SNAPSHOT_MAX_CONTENT'], source);
+            totalBytes += decodedBodyLength(jsonStr);
+            if(totalBytes > maxBytes)
+                throw new Error('Dispensers paging from ' + source + ' exceeded ' +
+                    maxBytes + ' decoded bytes in total');
             let page = JSON.parse(jsonStr.toString());
             if(page.schema_version !== expected)
                 throw new Error('Dispensers page schema mismatch: server=' +
@@ -3720,9 +4059,17 @@ class ClientSync {
             anchor = ClientSync.prototype.dispenserPageAnchor.call(this, anchor, page);
             let rows = Array.isArray(page.rows) ? page.rows : [];
             for(let row of rows) all.push(row);
-            if(!page.has_more || rows.length === 0) break;
-            afterTx = page.max_tx; afterAddr = page.max_addr;
+            if(!page.has_more || rows.length === 0){
+                complete = true;
+                break;
+            }
+            const next = nextDispenserCursor(page, afterTx, afterAddr, source);
+            afterTx = next.tx;
+            afterAddr = next.addr;
         }
+        if(!complete)
+            throw new Error('Dispensers paging from ' + source + ' exceeded ' +
+                DISPENSERS_MAX_PAGES + ' pages');
         return { all, anchor };
     }
 
@@ -3874,21 +4221,59 @@ class ClientSync {
 
     handleWebSocketOpen(source, sourceIndex, ws){
         if(ws && this.wsConns[sourceIndex] !== ws) return;
-        getLogger().info('WebSocket connected to ' + source + ' for ' + this.chain + '/' + this.network);
+        if(!this.isSourceReconnecting(sourceIndex))
+            getLogger().info('WebSocket connected to ' + source + ' for ' + this.chain + '/' + this.network);
         this.cancelReconnect(sourceIndex);
-        this.sourceReconnected(sourceIndex);
+        this._provenWsSources.delete(sourceIndex);
         this.resetStaleChecks(sourceIndex);
         this._sourceLastWsEventAt.set(sourceIndex, Date.now());
         this.armStreamWatchdog(source, sourceIndex, ws);
+    }
 
-        if(this._sourcesNeedingRecovery.delete(sourceIndex) && this.running && this.lastAppliedBlock !== null){
-            const since = this.lastAppliedBlock + 1;
-            getLogger().info('WebSocket restored from ' + source + '; re-verifying any unverified tail of ' +
-                this.chain + '/' + this.network + '/' + this.dbType +
-                ' and resuming from committed block ' + since);
-            const recovery = Promise.resolve().then(() => this.incrementalCatchUp(since));
-            this.trackInFlight(recovery).catch(e => this.handleWsChainError(e));
+    reserveWebSocketEvent(sourceIndex, bytes){
+        const maxPayload = positiveSafeInteger(this.config['WS_MAX_PAYLOAD'], 1048576);
+        const maxBytes = Math.max(maxPayload, positiveSafeInteger(
+            this.config['WS_MAX_PENDING_BYTES_PER_SOURCE'], Math.max(16777216, 4 * maxPayload)));
+        const maxEvents = positiveSafeInteger(this.config['WS_MAX_PENDING_EVENTS_PER_SOURCE'], 1000);
+        const events = (this._wsPendingEventCount.get(sourceIndex) || 0) + 1;
+        const pendingBytes = (this._wsPendingBytes.get(sourceIndex) || 0) + bytes;
+        const reservation = { accepted: events <= maxEvents && pendingBytes <= maxBytes,
+            events, bytes: pendingBytes, maxEvents, maxBytes };
+        if(!reservation.accepted) return reservation;
+        this._wsPendingEventCount.set(sourceIndex, events);
+        this._wsPendingBytes.set(sourceIndex, pendingBytes);
+        return reservation;
+    }
+
+    releaseWebSocketEvent(sourceIndex, bytes){
+        const events = Math.max(0, (this._wsPendingEventCount.get(sourceIndex) || 0) - 1);
+        const pendingBytes = Math.max(0, (this._wsPendingBytes.get(sourceIndex) || 0) - bytes);
+        if(events === 0 && pendingBytes === 0){
+            this._wsPendingEventCount.delete(sourceIndex);
+            this._wsPendingBytes.delete(sourceIndex);
+            return;
         }
+        this._wsPendingEventCount.set(sourceIndex, events);
+        this._wsPendingBytes.set(sourceIndex, pendingBytes);
+    }
+
+    disconnectWebSocketForRecovery(source, sourceIndex, ws){
+        this.markSourceNeedsRecovery(sourceIndex);
+        this._upstreamStatus.delete(sourceIndex);
+        this.clearStreamWatchdog(sourceIndex);
+        if(!ws || this.wsConns[sourceIndex] === ws) this.wsConns[sourceIndex] = null;
+        try {
+            if(ws && typeof ws.terminate === 'function') ws.terminate();
+            else if(ws) ws.close();
+        } catch(e){ /* best-effort */ }
+        this.scheduleReconnect(source, sourceIndex);
+    }
+
+    queueWebSocketEvent(event, sourceIndex, bytes){
+        this._wsEventChain = (this._wsEventChain || Promise.resolve())
+            .then(() => this.handleEvent(event, sourceIndex))
+            .catch(e => this.handleWsChainError(e))
+            .finally(() => this.releaseWebSocketEvent(sourceIndex, bytes));
     }
 
     handleWebSocketMessage(data, source, sourceIndex, ws){
@@ -3909,6 +4294,28 @@ class ClientSync {
             getLogger().error(util.format('Error parsing WebSocket message:', e));
             return;
         }
+        const bytes = Buffer.isBuffer(data) ? data.length : Buffer.byteLength(String(data));
+        const reservation = this.reserveWebSocketEvent(sourceIndex, bytes);
+        if(!reservation.accepted){
+            getLogger().warn('WebSocket event queue from ' + source + ' exceeded its per-source limit for ' +
+                this.chain + '/' + this.network + '/' + this.dbType + ': ' + reservation.events + '/' +
+                reservation.maxEvents + ' events and ' + reservation.bytes + '/' + reservation.maxBytes +
+                ' bytes; disconnecting and recovering by catch-up');
+            this.disconnectWebSocketForRecovery(source, sourceIndex, ws);
+            return;
+        }
+        if(!this._provenWsSources.has(sourceIndex)){
+            this._provenWsSources.add(sourceIndex);
+            this.sourceReconnected(sourceIndex);
+            if(this._sourcesNeedingRecovery.delete(sourceIndex) && this.running && this.lastAppliedBlock !== null){
+                const since = this.lastAppliedBlock + 1;
+                getLogger().info('WebSocket restored from ' + source + '; re-verifying any unverified tail of ' +
+                    this.chain + '/' + this.network + '/' + this.dbType +
+                    ' and resuming from committed block ' + since);
+                const recovery = Promise.resolve().then(() => this.incrementalCatchUp(since));
+                this.trackInFlight(recovery).catch(e => this.handleWsChainError(e));
+            }
+        }
         // Stamp liveness on receipt so freshness reflects when the server last speaks,
         // not when apply work finishes. Every valid event type counts.
         this._lastWsEventAt = Date.now();
@@ -3923,9 +4330,7 @@ class ClientSync {
             this._sourceLastReportedTip.set(sourceIndex, reportedTip);
         this.resetStaleChecks(sourceIndex);
         this.armStreamWatchdog(source, sourceIndex, ws);
-        this._wsEventChain = (this._wsEventChain || Promise.resolve())
-            .then(() => this.handleEvent(event, sourceIndex))
-            .catch(e => this.handleWsChainError(e));
+        this.queueWebSocketEvent(event, sourceIndex, bytes);
     }
 
     handleWebSocketClose(source, sourceIndex, ws){
@@ -3934,6 +4339,7 @@ class ClientSync {
         if(!ws || this.wsConns[sourceIndex] === ws) this.wsConns[sourceIndex] = null;
         this.clearStreamWatchdog(sourceIndex);
         this._sourceLastWsEventAt.delete(sourceIndex);
+        this._provenWsSources.delete(sourceIndex);
         if(this.running) this.markSourceNeedsRecovery(sourceIndex);
         // A disconnected source provides no evidence about upstream freshness, so its
         // last verdict cannot continue certifying that source.
@@ -4051,14 +4457,7 @@ class ClientSync {
         getLogger().warn('WebSocket stream from ' + source + ' has produced no sync event for ' +
             staleMs + 'ms while its source tip advanced from ' + reportedTip + ' to ' + sourceTip +
             '; reconnecting ' + this.chain + '/' + this.network + '/' + this.dbType);
-        this.markSourceNeedsRecovery(sourceIndex);
-        this._upstreamStatus.delete(sourceIndex);
-        if(!ws || this.wsConns[sourceIndex] === ws) this.wsConns[sourceIndex] = null;
-        try {
-            if(ws && typeof ws.terminate === 'function') ws.terminate();
-            else if(ws) ws.close();
-        } catch(e){ /* best-effort */ }
-        this.scheduleReconnect(source, sourceIndex);
+        this.disconnectWebSocketForRecovery(source, sourceIndex, ws);
     }
 
     // Guard on _stopping rather than running: catch-up deliberately runs before start()
@@ -4260,7 +4659,7 @@ class ClientSync {
         if(event.state_hash != null && stored.state_hash != null &&
            event.state_hash !== stored.state_hash) return true;
         if(event.block_time == null || stored.block_time == null) return false;
-        return Number(event.block_time) !== Number(stored.block_time);
+        return String(event.block_time) !== String(stored.block_time);
     }
 
     async handleBelowTipDuplicate(event, sourceIndex){
@@ -4383,6 +4782,18 @@ class ClientSync {
             if(key !== currentKey && !tally.abstain.has(key)) this.strikeSource(idx, blockIndex);
         }
         this._lastSourcesAgreeing = currentGroup.length;
+        let applied = this.checkableGroupEvent(pending, currentGroup, pending[currentGroup[0]].event);
+        this._appliedQuorums.set(blockIndex, {
+            members: currentGroup.slice(),
+            row: {
+                ledger_hash: applied.ledger_hash, actions_hash: applied.actions_hash,
+                contract_hash: applied.contract_hash, state_hash: applied.state_hash,
+                block_time: applied.block_time
+            }
+        });
+        for(let height of this._appliedQuorums.keys()){
+            if(height <= blockIndex - APPLIED_QUORUM_MEMORY) this._appliedQuorums.delete(height);
+        }
         this.pendingHashes.delete(blockIndex);
         this._strictConfirmPending.delete(blockIndex);
         let timer = this._applyTimers.get(blockIndex);
@@ -4897,6 +5308,12 @@ class ClientSync {
         return { stale, secondsBehind, sourceHeight };
     }
 
+    getReplicaApplyState(){
+        if(!this.applier || typeof this.applier.getReplicaApplyState !== 'function')
+            return { active: false, stalled: false, seconds: null };
+        return this.applier.getReplicaApplyState();
+    }
+
     safeParse(s){ try { return JSON.parse(s); } catch(e){ return s; } }
 
     // Durable-marker key for this client's truncation join floor. Namespaced by
@@ -5147,7 +5564,25 @@ class ClientSync {
         this._halted = null;
         getLogger().info('Divergence halt CLEARED for ' + this.chain + '/' + this.network + '/' + this.dbType +
             (was ? ' (was halted at block ' + was.blockIndex + ')' : ''));
+        if(was && was.reason === 'max-rollback-depth-exceeded')
+            await this.rewindRefusedReorgAfterClear(was.blockIndex);
         return was;
+    }
+
+    // A max-depth halt refused a source-reported reorg and left the orphaned blocks
+    // committed. Clearing it accepts that reorg, so the refused rewind runs now, under
+    // the reset guard and the configured depth. Without it the replica resumes on the
+    // orphaned tip: those blocks re-verify against their own stored hashes, and the
+    // catch-up window from the source's chain is stitched onto the fork (or collides on
+    // the fork's rows forever) while the replica reports healthy. A rewind the depth
+    // limit still refuses halts again with the same reason.
+    async rewindRefusedReorgAfterClear(blockIndex){
+        if(!Number.isSafeInteger(blockIndex) || blockIndex < 0) return;
+        getLogger().warn('Re-running the reorg to block ' + blockIndex + ' that the cleared ' +
+            'max-rollback-depth-exceeded halt refused for ' + this.replicaLabel());
+        try { await this.handleReorg({ block_index: blockIndex }); } catch(e){
+            getLogger().error(util.format('Rewind after the max-rollback-depth-exceeded clear failed:', e));
+        }
     }
 
     carryUnverifiedRoots(event){
@@ -5500,24 +5935,30 @@ class ClientSync {
         if(outcome === 'unanchored') await this.enforceVerifiedAnchorFreshness();
     }
 
-    // One anchor cycle. Returns 'verified', 'halted', 'ahead' (a quorum-valid checkpoint
-    // past the tip, so the replica is catching up) or 'unanchored' (nothing anchored).
+    // Run one anchor cycle. 'ahead' means a rootless catch-up inside its one-shot grace.
     async anchorLatestCheckpoint(source, validators){
         let cp = await this.fetchLatestCheckpoint(source);
-        if(!cp) return 'unanchored';
+        if(cp === CHECKPOINT_FETCH_FAILED) return 'unanchored';
         let binding = this.checkpointBindingMismatches(cp);
         if(binding) return this.haltCheckpoint(cp, binding, 'checkpoint-binding-mismatch');
         if(this.checkpointSkipsAnchoring(cp)) return 'unanchored';
         let freshnessMismatches = this.checkpointFreshnessMismatches(cp);
         if(freshnessMismatches) return this.haltCheckpoint(cp, freshnessMismatches, 'checkpoint-freshness-stale');
-        if(cp.block_index > this.lastAppliedBlock)               // not caught up to this checkpoint yet
-            return this.judgeCheckpointPastTip(cp, validators);
+        if(cp.block_index > this.lastAppliedBlock){
+            const pastTip = this.judgeCheckpointPastTip(cp, validators);
+            if(pastTip !== 'ahead') return pastTip;
+            return this.anchorCheckpointBelowTip(source, validators);
+        }
+        return this.anchorServedCheckpoint(cp, source, validators);
+    }
+
+    async anchorServedCheckpoint(cp, source, validators, missingOutcome){
         const q = this.verifyServedCheckpoint(cp, validators);
         if(!q) return 'unanchored';
         if(!q.valid) return this.anchorByRotation(cp, source);
         // Its committed roots must equal the replica's OWN recomputed roots at that height.
         let cmp = await this.checkpointRootsMatchLocal(cp);
-        if(cmp.status === 'missing') return 'unanchored';       // height not recomputed here (truncated bootstrap)
+        if(cmp.status === 'missing') return missingOutcome || 'unanchored';
         if(cmp.status === 'mismatch') return this.haltCheckpoint(cp, cmp.mismatches, 'checkpoint-quorum-divergence');
         await this.recordVerifiedCheckpointSeq(cp.checkpoint_seq);
         await this.recordVerifiedCheckpointBlock(cp.block_index);
@@ -5525,6 +5966,31 @@ class ClientSync {
             ' block ' + cp.block_index + ' (seq ' + cp.checkpoint_seq + ', ' + q.validSigs +
             ' valid sigs, weighted=' + q.weighted + ')');
         return 'verified';
+    }
+
+    async anchorCheckpointBelowTip(source, validators){
+        const tip = this.lastAppliedBlock;
+        if(!Number.isSafeInteger(tip) || tip < 0) return 'unanchored';
+        const configured = Number(this.config['CHECKPOINT_FRESHNESS_BLOCKS']);
+        const width = Math.min(Number.isSafeInteger(configured) && configured > 0 ? configured : 2000, 2000);
+        const from = Math.max(0, tip - width + 1);
+        const fetched = await this.fetchCheckpointRange(source, from, tip);
+        if(fetched.verdict){
+            getLogger().warn('Checkpoint-quorum anchor: latest checkpoint is past tip ' + tip +
+                ', but no checkpoint in [' + from + ', ' + tip + '] could be anchored (' + fetched.reason + ')');
+            return 'unanchored';
+        }
+        const candidates = fetched.chain.filter(cp => cp && Number.isSafeInteger(cp.block_index) && cp.block_index <= tip);
+        if(!candidates.length) return 'unanchored';
+        const cp = candidates.reduce((latest, row) => row.block_index > latest.block_index ? row : latest);
+        const binding = this.checkpointBindingMismatches(cp);
+        if(binding) return this.haltCheckpoint(cp, binding, 'checkpoint-binding-mismatch');
+        if(this.checkpointSkipsAnchoring(cp)) return 'unanchored';
+        const freshness = this.checkpointFreshnessMismatches(cp);
+        if(freshness) return this.haltCheckpoint(cp, freshness, 'checkpoint-freshness-stale');
+        // A rootless genuine checkpoint is catch-up only inside the one-shot grace.
+        const outcome = await this.anchorServedCheckpoint(cp, source, validators, 'rootless');
+        return outcome === 'rootless' ? this.judgeRootlessCatchUp(cp) : outcome;
     }
 
     // A checkpoint past the tip: 'ahead' when quorum-valid, else 'unanchored' with a warning.
@@ -5570,15 +6036,15 @@ class ClientSync {
         }
     }
 
-    // The anchor source's /latest checkpoint body, or null on a transport fault or 404.
+    // Return the source's /latest body verbatim, or the failure marker after a transport warning.
     async fetchLatestCheckpoint(source){
         try {
             let url = source + '/checkpoint/indexer/' + this.chain + '/' + this.network + '/latest';
             let resp = await axios.get(url, { headers: this.upstreamHeaders(), timeout: 10000 });
-            return (resp && resp.data) || null;
+            return resp ? resp.data : undefined;
         } catch(e){
             this.warnCheckpointFetchFailure(source, e);
-            return null;
+            return CHECKPOINT_FETCH_FAILED;
         }
     }
 
@@ -5627,9 +6093,9 @@ class ClientSync {
     // An absent field is left to the quorum check, since the canonical signs both fields.
     checkpointBindingMismatches(c){
         let mism = [];
-        if(c.chain != null && String(coinTicker(String(c.chain))).toUpperCase() !== String(this.coinTicker).toUpperCase())
+        if(c != null && c.chain != null && String(coinTicker(String(c.chain))).toUpperCase() !== String(this.coinTicker).toUpperCase())
             mism.push({ field: 'checkpoint_chain', a: c.chain, b: this.coinTicker });
-        if(c.network != null && String(c.network) !== String(this.network))
+        if(c != null && c.network != null && String(c.network) !== String(this.network))
             mism.push({ field: 'checkpoint_network', a: c.network, b: this.network });
         return mism.length ? mism : null;
     }
@@ -5641,10 +6107,26 @@ class ClientSync {
             this.network + ' from ' + source + ' (' + error.message + '); anchor not refreshed this cycle');
     }
 
-    // True when the checkpoint cannot be anchored this cycle: rootless, below the commitment
-    // flag-day, malformed, or a seq regression. Rootless at or above the flag-day is logged. No skip
-    // halts here; strict freshness measures a skipped cycle from the last verified anchor.
+    // Warn and skip when source-controlled fields cannot identify a checkpoint era.
+    checkpointBodyShapeSkipsAnchoring(cp){
+        const plainObject = cp !== null && typeof cp === 'object' && !Array.isArray(cp);
+        const networkOk = plainObject && typeof cp.network === 'string' && cp.network.trim() !== '';
+        const snapshotOk = plainObject && Number.isSafeInteger(cp.snapshot_block) && cp.snapshot_block >= 0;
+        if(plainObject && networkOk && snapshotOk) return false;
+        const snapshotBlock = plainObject ? cp.snapshot_block : undefined;
+        const network = plainObject ? cp.network : undefined;
+        getLogger().warn('Checkpoint-quorum anchor: served body for ' + this.chain + '/' + this.network +
+            ' is not a checkpoint (snapshot_block ' + JSON.stringify(snapshotBlock) + ', network ' +
+            JSON.stringify(network) + '); cannot judge pre-commitment, source may be withholding ' +
+            'anchorable checkpoints, not anchoring this cycle');
+        return true;
+    }
+
+    // Return true when the checkpoint cannot be anchored this cycle: malformed, rootless, below the
+    // commitment flag-day, or a seq regression. A valid legacy checkpoint stays silent only
+    // until the first anchor verifies. No skip halts here; strict freshness measures the cycle.
     checkpointSkipsAnchoring(cp){
+        if(this.checkpointBodyShapeSkipsAnchoring(cp)) return true;
         if(checkpointVerifier.commitmentMissing(cp)){
             getLogger().warn('Checkpoint-quorum anchor: source served a ROOTLESS checkpoint for ' +
                 this.chain + '/' + this.network + ' at block ' + cp.block_index +
@@ -5653,8 +6135,19 @@ class ClientSync {
                 'source may be withholding anchorable checkpoints, not anchoring this cycle');
             return true;
         }
-        // Pre-commitment: nothing to anchor, since below the flag day a served root is unsigned
-        if(cp.state_root == null || !checkpointVerifier.commitmentActive(cp)) return true;
+        // Treat pre-commitment checkpoints as normal before the first anchor. After one verifies,
+        // the same shape is a rewind or withholding signal even when its seq is higher.
+        if(cp.state_root == null || !checkpointVerifier.commitmentActive(cp)){
+            if(this._lastVerifiedCheckpointSeq !== null || this._lastVerifiedCheckpointBlock !== null){
+                getLogger().warn('Checkpoint-quorum anchor: source served a PRE-COMMITMENT checkpoint for ' +
+                    this.chain + '/' + this.network + ' at block ' + cp.block_index + ' (seq ' +
+                    cp.checkpoint_seq + ', snapshot_block ' + cp.snapshot_block +
+                    ') after a commitment-active checkpoint already verified (last verified seq ' +
+                    this._lastVerifiedCheckpointSeq + '); source may have rewound or be withholding newer ' +
+                    'checkpoints, not anchoring this cycle');
+            }
+            return true;
+        }
         if(typeof cp.block_index !== 'number'){
             getLogger().warn('Checkpoint-quorum anchor: served checkpoint for ' + this.chain + '/' +
                 this.network + ' has a non-number block_index (' + JSON.stringify(cp.block_index) +
@@ -5767,12 +6260,13 @@ class ClientSync {
             if(persisted === false) return;
         }
         this._lastVerifiedCheckpointBlock = blockIndex;
+        await this.clearCatchUpAnchorMark();
     }
 
     // Compare a checkpoint's committed roots to the replica's OWN recomputed
     // state_tree_roots row. Returns { status: 'match'|'mismatch'|'missing', mismatches }.
     async checkpointRootsMatchLocal(c){
-        let rows = await this.db.getStateTreeRootByBlock(c.block_index);
+        let rows = await this.db.getStateTreeRootByBlock(c.block_index, this.coinTicker, this.network);
         if(!rows || !rows.length) return { status: 'missing', mismatches: [] };
         let local = rows[0], mism = [];
         if(String(local.state_root).toLowerCase() !== String(c.state_root).toLowerCase())
@@ -5919,12 +6413,15 @@ class ClientSync {
         if(checkpointVerifier.tryCanonicalCheckpoint(next) === null)
             return { verdict: 'wait', reason: 'range checkpoint ' + next.block_index +
                 ' has a malformed signed form' };
-        // The set that signs `next` is the oracle_publish set at next.snapshot_block;
-        // trust it only once that height is attested by the current trust root.
-        if(typeof next.snapshot_block !== 'number' || next.snapshot_block > trusted.block_index)
-            return { verdict: 'wait', reason: 'signer set at snapshot ' + next.snapshot_block + ' not yet attested' };
         // The wire carries the raw height; the signer buried it once when it resolved its set.
-        let lookupBlock = buriedSnapshotBlock(next.snapshot_block, this.network);
+        if(!Number.isSafeInteger(next.snapshot_block) || next.snapshot_block < 0)
+            return { verdict: 'wait', reason: 'signer set at snapshot ' + next.snapshot_block + ' not yet attested' };
+        const lookupBlock = buriedSnapshotBlock(next.snapshot_block, this.network);
+        // The trust root vouches for replica state through its frontier, so gate
+        // the buried signer-set height rather than the later declared height.
+        if(lookupBlock > trusted.block_index)
+            return { verdict: 'wait', reason: 'signer set at declared snapshot ' + next.snapshot_block +
+                ' (buried height ' + lookupBlock + ') not yet attested' };
         let vset = await this.oraclePublishSetAt(lookupBlock);
         // A set past the stake-weight cap under-counts S: never attest on it, but a cap
         // overflow is not proof of divergence, so wait rather than halt.
@@ -6152,6 +6649,7 @@ class ClientSync {
         }
 
         const entry = this.recordReorgVote(event, sourceIndex, rewind);
+        if(depth > this.maxRollbackDepth) entry.deep = true;
         if(this.activeReorgVotes(entry) >= this.effectiveQuorum()){
             if(depth > this.maxRollbackDepth){
                 const admission = this.retroactiveReorgAdmission(event, depth,
@@ -6175,6 +6673,11 @@ class ClientSync {
     recordReorgVote(event, sourceIndex, rewind){
         const height = event.block_index;
         let entry = this._pendingReorgs.get(height);
+        if(!entry && this._recentDeepReorgs.has(height)){
+            entry = this._recentDeepReorgs.get(height);
+            this._recentDeepReorgs.delete(height);
+            this._pendingReorgs.set(height, entry);
+        }
         if(!entry){
             entry = { votes: new Set(), timer: null, event, rewind: false, reports: new Map() };
             this._pendingReorgs.set(height, entry);
@@ -6233,9 +6736,19 @@ class ClientSync {
         this._strictReorgPending.delete(height);
     }
 
+    rememberDeepReorgEvidence(height, entry){
+        this._recentDeepReorgs.delete(height);
+        this._recentDeepReorgs.set(height, entry);
+        while(this._recentDeepReorgs.size > RECENT_DEEP_REORG_MEMORY){
+            const oldest = this._recentDeepReorgs.keys().next().value;
+            this._recentDeepReorgs.delete(oldest);
+        }
+    }
+
     // Drop every held report and its timer when a halt stops the live apply path.
     clearAllPendingReorgs(){
         for(let [height] of this._pendingReorgs) this.clearPendingReorg(height);
+        this._recentDeepReorgs.clear();
         this._strictReorgPending.clear();
     }
 
@@ -6253,6 +6766,37 @@ class ClientSync {
         else await this.handleReorg(entry.event, this.activeRetroactiveReports(entry));
     }
 
+    // A reorg report at a committed height is not uncontested when the block quorum that
+    // applied that height still stands behind it: a quorum of active sources, none of
+    // which joined the report, already vouched for the stored row. The report is then a
+    // dissent from the applied majority, so its sources are struck (and evicted at the
+    // threshold) exactly as the block tally strikes them, and nothing is unwound. The
+    // check runs at the timeout, not on arrival, so a genuine reorg keeps the whole
+    // window to gather a quorum of its own. A height no live quorum applied (bootstrap,
+    // catch-up, a lone-report timeout, or one past APPLIED_QUORUM_MEMORY) keeps the
+    // designed liveness fallback, as does any height whose stored row cannot be read.
+    async refuteLateDissent(height, entry){
+        let record = this._appliedQuorums.get(height);
+        if(!record || this.lastAppliedBlock === null || height > this.lastAppliedBlock) return false;
+        let standing = record.members.filter(idx => !this._evictedSources.has(idx) && !entry.votes.has(idx));
+        if(standing.length < this.effectiveQuorum()) return false;
+        let stored = this.lastHashes;
+        if(height !== this.lastAppliedBlock){
+            try { stored = await this.db.getBlockHashRow(height, null, { rethrow: true }); }
+            catch(e){ return false; }
+        }
+        if(!stored || this.indexerBlockRowMismatch(record.row, stored)) return false;
+        // The read above yields, so the entry may have been resolved meanwhile.
+        if(this._pendingReorgs.get(height) !== entry) return true;
+        let dissenters = [...entry.votes].filter(idx => !this._evictedSources.has(idx));
+        this.clearPendingReorg(height);
+        getLogger().warn('Cross-source quorum timeout for reorg at block ' + height + ': the report from ' +
+            dissenters.map(idx => this.sources[idx] || ('#' + idx)).join(', ') + ' contradicts the ' +
+            standing.length + ' source(s) whose quorum applied it; not unwinding, striking the dissent');
+        for(let idx of dissenters) this.strikeSource(idx, height);
+        return true;
+    }
+
     armReorgQuorumTimer(height){
         if(this._stopping) return;
         let entry = this._pendingReorgs.get(height);
@@ -6264,6 +6808,21 @@ class ClientSync {
             if(this._stopping) return;
             entry.timer = null;
             if(this._pendingReorgs.get(height) !== entry) return;
+            // Before the strict branch: a refuted report must not hold catch-up either.
+            if(await this.refuteLateDissent(height, entry)) return;
+            if(this._stopping || this._pendingReorgs.get(height) !== entry) return;
+            if(entry.deep && this.activeReorgVotes(entry) < this.effectiveQuorum()){
+                if(this.entryHasRetroactiveReport(entry)) return;
+                const voters = [...entry.votes].filter(idx => !this._evictedSources.has(idx));
+                this.rememberDeepReorgEvidence(height, entry);
+                this.clearPendingReorg(height);
+                const strikeHeight = Number.isSafeInteger(this.lastAppliedBlock)
+                    ? this.lastAppliedBlock : height;
+                getLogger().warn('Cross-source quorum timeout for over-depth reorg at block ' + height +
+                    ': no quorum, not unwinding or halting; striking ' + voters.length + ' source(s)');
+                for(const idx of voters) this.strikeSource(idx, strikeHeight);
+                return;
+            }
             if(this.config['HASH_CONFIRM_STRICT']){
                 getLogger().error('STRICT: Cross-source quorum timeout for reorg at block ' + height +
                     ', refusing to unwind on ' + this.activeReorgVotes(entry) + ' source(s) (HASH_CONFIRM_STRICT=true)');
@@ -6293,8 +6852,10 @@ class ClientSync {
 // distinguish permanent bootstrap exhaustion from transient sync errors. Hung on
 // the class rather than on module.exports so the file has ONE export shape.
 ClientSync.BootstrapExhaustedError = BootstrapExhaustedError;
+ClientSync.decodeSnapshotBody = decodeSnapshotBody;
 
 // The durable last-verified block and the durable halt write live in their own modules.
-Object.assign(ClientSync.prototype, verifiedTip, haltPersistence, sourceRetry);
+Object.assign(ClientSync.prototype, verifiedTip, haltPersistence, sourceRetry, catchUpAnchorGrace,
+    catchUpFailover);
 
 module.exports = ClientSync;

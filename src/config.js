@@ -98,20 +98,24 @@ function bootstrapDepthKey(chain, network){
 // change together (source_reorg_ceiling_parity.test.js fails on drift either way).
 const SOURCE_SAFE_REORG_DEPTH = 126
 const LTC_TESTNET_SOURCE_SAFE_REORG_DEPTH = 5006
+const BTC_TESTNET_SOURCE_SAFE_REORG_DEPTH = 5006
 
 // Source reorg recovery window per <TICK>_<NET>: the default replica depth never falls below it.
-// Mirrors xchain-utxo-tracker/src/chain/undo_blocks.js DEFAULT_UNDO_BLOCKS; replica_freshness.test.js pins the copy.
+// Mirror tracker defaults except where a deployment deliberately raises its effective window.
+// Pin the table and the Bitcoin testnet exception in replica_freshness.test.js.
 const SOURCE_UNDO_WINDOW = Object.freeze({
     BTC_MAINNET: 12,  LTC_MAINNET: 120, DOGE_MAINNET: 120,
-    BTC_TESTNET: 120, LTC_TESTNET: 5000, DOGE_TESTNET: 120,
+    BTC_TESTNET: 5000, LTC_TESTNET: 5000, DOGE_TESTNET: 120,
     BTC_REGTEST: 12,  LTC_REGTEST: 120, DOGE_REGTEST: 120
 })
 
 // Return the source reorg ceiling for a chain, in ticker or full-name form.
 function rollbackDepthSafeCeiling(chain, network){
-    return coinTicker(String(chain)) === 'LTC' && String(network).toLowerCase() === 'testnet'
-        ? LTC_TESTNET_SOURCE_SAFE_REORG_DEPTH
-        : SOURCE_SAFE_REORG_DEPTH
+    if(String(network).toLowerCase() !== 'testnet') return SOURCE_SAFE_REORG_DEPTH
+    const tick = coinTicker(String(chain))
+    if(tick === 'LTC') return LTC_TESTNET_SOURCE_SAFE_REORG_DEPTH
+    if(tick === 'BTC') return BTC_TESTNET_SOURCE_SAFE_REORG_DEPTH
+    return SOURCE_SAFE_REORG_DEPTH
 }
 
 // The server poller's reorg walk-back reach: at least 256 heights, raised to the source
@@ -651,7 +655,10 @@ function addCheckpointConfig(config){
     // A cycle that anchors nothing (a withheld, unanchorable or unfetchable checkpoint,
     // including an unreachable CHECKPOINT_ANCHOR_URL) is measured from the newest
     // checkpoint this replica verified, so serving no anchorable checkpoint also halts.
-    // A quorum-valid checkpoint past the tip is a catch-up, not withholding, and is exempt.
+    // When the newest checkpoint is past the tip, the client checks the newest
+    // below-tip checkpoint from /range. A comparable mismatch halts and an empty range
+    // counts. A missing local root is catch-up only within one bound of the tip where
+    // that first happened; the mark is durable and only a verified anchor clears it.
     // That base is persisted in sync_state and reloaded at startup before catch-up runs an
     // anchor cycle, so a restart does not disarm the halt: a cleared halt re-fires each cycle,
     // across restarts, until a fresh anchor verifies. A stored value that fails validation
@@ -659,9 +666,20 @@ function addCheckpointConfig(config){
     config['CHECKPOINT_FRESHNESS_STRICT'] = (process.env.CHECKPOINT_FRESHNESS_STRICT || '').toLowerCase() === 'true';
 }
 
+function addClientQueueLimitsConfig(config){
+    // Bound parsed messages waiting behind the serialized client event handler.
+    // Keep the byte budget large enough for one valid maximum-size message.
+    const pendingBytesDefault = Math.max(16777216, 4 * config['WS_MAX_PAYLOAD']);
+    config['WS_MAX_PENDING_BYTES_PER_SOURCE'] = Math.max(config['WS_MAX_PAYLOAD'],
+        parseIntMin1(process.env.WS_MAX_PENDING_BYTES_PER_SOURCE, pendingBytesDefault));
+    config['WS_MAX_PENDING_EVENTS_PER_SOURCE'] = parseIntMin1(
+        process.env.WS_MAX_PENDING_EVENTS_PER_SOURCE, 1000);
+}
+
 function addClientLimitsConfig(config){
     // Security: WebSocket max incoming message size in bytes (default 1 MB)
     config['WS_MAX_PAYLOAD'] = parseIntMin1(process.env.WS_MAX_PAYLOAD, 1048576);
+    addClientQueueLimitsConfig(config);
 
     // Security: Max HTTP response size for snapshot downloads in bytes (default 512 MB)
     config['SNAPSHOT_MAX_CONTENT'] = parseIntMin1(process.env.SNAPSHOT_MAX_CONTENT, 536870912);

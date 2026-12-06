@@ -56,8 +56,14 @@ describe('anchor fold reader census', function () {
 
         assert.strictEqual(count(method, "archiveHeadPredicate('p')"), 1,
             failure(relativePath, 'expected exactly one fold row predicate inside findInvalidArchiveHeadRows'));
+        assert.strictEqual(count(method, "archiveHeadPickPredicate('p')"), 1,
+            failure(relativePath, 'expected exactly one parent-pick predicate inside findInvalidArchiveHeadRows'));
+        assert.strictEqual(count(method, 'foldArchiveHeadFloor('), 1,
+            failure(relativePath, 'expected exactly one network fold-floor lookup inside findInvalidArchiveHeadRows'));
         assert.strictEqual(count(method, VERSION_SPLICE), 0,
             failure(relativePath, 'expected no archive-head version splice inside findInvalidArchiveHeadRows'));
+        assert.strictEqual(source.includes('ARCHIVE_HEAD_VERSION_WINDOW_SQL'), false,
+            failure(relativePath, 'expected the v1-only window constant to be removed'));
     });
 
     it('keeps the updated-rows server layer free of the archive-head SQL reader', function () {

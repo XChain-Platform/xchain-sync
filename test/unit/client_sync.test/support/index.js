@@ -32,7 +32,8 @@ function createMockApplier(){
     return {
         applyBlock: sinon.stub().resolves(),
         applyFullSnapshot: sinon.stub().resolves(),
-        applyIncrementalSnapshot: sinon.stub().resolves()
+        applyIncrementalSnapshot: sinon.stub().resolves(),
+        applyMerkleEpochsRefresh: sinon.stub().resolves()
     };
 }
 

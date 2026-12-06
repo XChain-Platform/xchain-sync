@@ -70,7 +70,7 @@ describe('ClientSync.reconcileDispensers (schema_version gate)', function(){
     it('applies nothing when a later page mismatches after an accepted first page', async function(){
         let ctx = decoderCtx();
         let get = stubPages([
-            { schema_version: SCHEMA_VERSION.decoder, has_more: true, max_tx: 5, max_addr: 'a', rows: [{ tx_index: 1 }] },
+            { schema_version: SCHEMA_VERSION.decoder, has_more: true, max_tx: 5, max_addr: 2, rows: [{ tx_index: 1 }] },
             { schema_version: SCHEMA_VERSION.decoder - 1, has_more: false, rows: [{ tx_index: 6 }] },
         ]);
         await reconcile(ctx);

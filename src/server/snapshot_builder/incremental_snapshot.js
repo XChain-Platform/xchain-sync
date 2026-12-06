@@ -41,6 +41,10 @@ function requireIncrementalActivationDelay(coin){
     return delay;
 }
 
+function resolveIncrementalNetwork(db, opts){
+    return (opts && opts.network) || (db && db.network);
+}
+
 module.exports = {
 
     // Stream an incremental snapshot to an HTTP response.
@@ -108,7 +112,8 @@ module.exports = {
             await writer.write('{"schema_version":' + schemaVersion + ',"block_height":' + lastBlock + ',"since_block":' + sinceBlock + ',"tables":{');
             await this.streamIncrementalTables(writer, db, dbType, sinceBlock, lastBlock, conn, skipLookups);
             await writer.write('}');
-            await this.writeIncrementalUpdatedRows(writer, db, dbType, sinceBlock, lastBlock, coin, conn);
+            await this.writeIncrementalUpdatedRows(writer, db, dbType, sinceBlock, lastBlock, coin, conn,
+                resolveIncrementalNetwork(db, opts));
             await writer.write('}');
             await db.commitReadSnapshot(conn);
             snapshotOpen = false;
@@ -304,10 +309,10 @@ module.exports = {
     // select that token, so the follower also derives the gate locally. On a
     // truncated replica the derive preserves a pre-floor gate unless a local
     // later status proves the offer closed.
-    async writeIncrementalUpdatedRows(writer, db, dbType, sinceBlock, lastBlock, coin, conn){
+    async writeIncrementalUpdatedRows(writer, db, dbType, sinceBlock, lastBlock, coin, conn, network){
         if(dbType !== 'indexer') return;
         let delay = requireIncrementalActivationDelay(coin);
-        let updated = await collectUpdatedRows(db, sinceBlock, lastBlock, delay, conn);
+        let updated = await collectUpdatedRows(db, sinceBlock, lastBlock, delay, conn, network);
         await writer.write(',"updated_rows":' + JSON.stringify(encodeTables(updated), bigIntReplacer));
     },
 

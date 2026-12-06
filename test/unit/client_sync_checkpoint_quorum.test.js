@@ -32,6 +32,7 @@ const checkpoint   = require('../../src/checkpoint');
 const { withDbMixins } = require('../helpers/db_mixins.js');
 
 const ENVKEY = 'CHECKPOINT_VALIDATORS_BTC_REGTEST';
+const MAINNET_ENVKEY = 'CHECKPOINT_VALIDATORS_BTC_MAINNET';
 
 function makeSigner(){
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -63,6 +64,29 @@ function createMockDb(){
     };
 }
 
+function createMainnetSync(signer){
+    process.env[MAINNET_ENVKEY] =
+        JSON.stringify([{ pubkey: signer.pubkeyHex, weight: '100', source: signer.pubkeyHex }]);
+    const mainDb = createMockDb();
+    const instance = new ClientSync('BTC', 'mainnet', mainDb,
+        { applyBlock: sinon.stub().resolves() }, { rollback: sinon.stub().resolves() },
+        new HashVerifier(),
+        { SYNC_SOURCES: sync.config.SYNC_SOURCES, VERIFY_CHECKPOINT_QUORUM: true, CHECKPOINT_VERIFY_INTERVAL: 1 },
+        new Utility());
+    instance.lastAppliedBlock = 100;
+    return { instance, mainDb };
+}
+
+function legacyCheckpoint(signer, seq){
+    const cp = signedCheckpoint(signer);
+    cp.network = 'mainnet';
+    cp.snapshot_block = 900000;
+    cp.checkpoint_seq = seq;
+    cp.state_root = null;
+    cp.block_merkle_root = null;
+    return cp;
+}
+
 let sync, db, getStub;
 
 function registerHooks(){
@@ -78,7 +102,11 @@ function registerHooks(){
         sinon.stub(console, 'log');
         sinon.stub(console, 'error');
     });
-    afterEach(function(){ sinon.restore(); delete process.env[ENVKEY]; });
+    afterEach(function(){
+        sinon.restore();
+        delete process.env[ENVKEY];
+        delete process.env[MAINNET_ENVKEY];
+    });
 }
 
 describe('ClientSync: checkpoint-quorum anchor @regression', function(){
@@ -94,8 +122,9 @@ describe('ClientSync: checkpoint-quorum anchor @regression', function(){
 
         assert.strictEqual(sync.isHalted(), false, 'a quorum-signed checkpoint matching local state must not halt');
         assert.ok(getStub.calledOnce, 'fetched the signed checkpoint');
-        assert.strictEqual(db.doQuery.getCalls().filter(call =>
-            call.args[0].includes('state_tree_roots')).length, 1, 'read the local state_tree_roots row once');
+        const rootReads = db.doQuery.getCalls().filter(call => call.args[0].includes('state_tree_roots'));
+        assert.strictEqual(rootReads.length, 1, 'read the local state_tree_roots row once');
+        assert.deepStrictEqual(rootReads[0].args[1], [100, 'BTC', 'regtest']);
     });
 
     it('HALTS when the checkpoint quorum is INVALID under the pinned set (rogue signer)', async function(){
@@ -136,9 +165,12 @@ describe('ClientSync: checkpoint-quorum anchor @regression', function(){
 
     it('never halts on a transport error (404 / network)', async function(){
         const s = makeSigner(); pin(s);
+        const warn = sinon.stub(console, 'warn');
         getStub.rejects(new Error('connect ECONNREFUSED'));
         await sync.verifyCheckpointQuorum();
         assert.strictEqual(sync.isHalted(), false, 'a transport fault is not a divergence');
+        assert.ok(warn.getCalls().some(c => /failed to fetch checkpoint/.test(c.args[0])));
+        assert.strictEqual(warn.getCalls().some(c => /is not a checkpoint/.test(c.args[0])), false);
     });
 
     it('skips (no halt, no local read) when the replica has not reached the checkpoint height', async function(){
@@ -184,7 +216,7 @@ describe('ClientSync: checkpoint-quorum anchor @regression', function(){
         // mainnet's checkpoint-commitment flag-day is snapshot_block 961000; below it a
         // rootless checkpoint is the normal legacy shape and must not warn.
         const s = makeSigner();
-        process.env['CHECKPOINT_VALIDATORS_BTC_MAINNET'] =
+        process.env[MAINNET_ENVKEY] =
             JSON.stringify([{ pubkey: s.pubkeyHex, weight: '100', source: s.pubkeyHex }]);
         try {
             const warn    = sinon.stub(console, 'warn');
@@ -203,13 +235,56 @@ describe('ClientSync: checkpoint-quorum anchor @regression', function(){
 
             await mainSync.verifyCheckpointQuorum();
 
-            assert.strictEqual(warn.getCalls().some(c => /ROOTLESS checkpoint/.test(c.args[0])), false,
+            assert.strictEqual(warn.called, false,
                 'below the flag-day a rootless checkpoint is normal and stays silent');
             assert.strictEqual(mainSync.isHalted(), false);
             assert.strictEqual(mainDb.doQuery.called, false);
         } finally {
-            delete process.env['CHECKPOINT_VALIDATORS_BTC_MAINNET'];
+            delete process.env[MAINNET_ENVKEY];
         }
+    });
+});
+
+describe('ClientSync: checkpoint-quorum pre-commitment skip visibility @regression', function(){
+    registerHooks();
+
+    it('warns on object and non-object bodies that cannot identify a checkpoint', async function(){
+        const s = makeSigner(); pin(s);
+        const warn = sinon.stub(console, 'warn');
+        const bodies = [{}, '<html></html>', null, '', 0, false];
+        for(const body of bodies){
+            getStub.resolves({ data: body });
+            await sync.verifyCheckpointQuorum();
+        }
+        assert.strictEqual(warn.getCalls().filter(c => /is not a checkpoint/.test(c.args[0])).length, bodies.length);
+        assert.strictEqual(sync.isHalted(), false);
+        assert.strictEqual(db.doQuery.called, false);
+    });
+
+    it('warns when a served checkpoint omits snapshot_block', async function(){
+        const s = makeSigner(); pin(s);
+        const warn = sinon.stub(console, 'warn');
+        const cp = signedCheckpoint(s);
+        delete cp.snapshot_block;
+        getStub.resolves({ data: cp });
+        await sync.verifyCheckpointQuorum();
+        assert.ok(warn.getCalls().some(c => /is not a checkpoint/.test(c.args[0])));
+        assert.strictEqual(sync.isHalted(), false);
+        assert.strictEqual(db.doQuery.called, false);
+    });
+
+    it('warns when a pre-commitment checkpoint follows a verified anchor', async function(){
+        const s = makeSigner();
+        const warn = sinon.stub(console, 'warn');
+        const { instance, mainDb } = createMainnetSync(s);
+        instance._lastVerifiedCheckpointSeq = 9;
+        instance._lastVerifiedCheckpointBlock = 99;
+        getStub.resolves({ data: legacyCheckpoint(s, 12) });
+        await instance.verifyCheckpointQuorum();
+        assert.ok(warn.getCalls().some(c => /PRE-COMMITMENT checkpoint/.test(c.args[0])));
+        assert.strictEqual(instance.isHalted(), false);
+        assert.strictEqual(mainDb.doQuery.called, false);
+        assert.strictEqual(instance._lastVerifiedCheckpointSeq, 9);
     });
 });
 

@@ -16,10 +16,10 @@ describe('updatedRows accumulator', function(){
     it('creates a table entry on the first add', function(){
         const acc = {};
         const row = { action_index: 7, status: 'pending' };
-        add(acc, 'requests', [row]);
-        assert.ok(acc.requests instanceof Map);
-        assert.strictEqual(acc.requests.size, 1);
-        assert.strictEqual(acc.requests.get('7'), row);
+        add(acc, 'attests', [row]);
+        assert.ok(acc.attests instanceof Map);
+        assert.strictEqual(acc.attests.size, 1);
+        assert.strictEqual(acc.attests.get('7'), row);
     });
 
     it('merges repeated adds without duplicating an action index', function(){
@@ -27,10 +27,10 @@ describe('updatedRows accumulator', function(){
         const original = { action_index: 7, status: 'pending' };
         const replacement = { action_index: '7', status: 'complete' };
         const added = { action_index: 8, status: 'pending' };
-        add(acc, 'requests', [original]);
-        const table = acc.requests;
-        add(acc, 'requests', [replacement, added]);
-        assert.strictEqual(acc.requests, table);
+        add(acc, 'attests', [original]);
+        const table = acc.attests;
+        add(acc, 'attests', [replacement, added]);
+        assert.strictEqual(acc.attests, table);
         assert.strictEqual(table.size, 2);
         assert.strictEqual(table.get('7'), replacement);
         assert.strictEqual(table.get('8'), added);
@@ -40,8 +40,14 @@ describe('updatedRows accumulator', function(){
         const acc = {};
         const row = { action_index: 9, status: 'pending' };
         const before = { ...row };
-        add(acc, 'requests', [row]);
+        add(acc, 'attests', [row]);
         assert.deepStrictEqual(row, before);
-        assert.strictEqual(acc.requests.get('9'), row);
+        assert.strictEqual(acc.attests.get('9'), row);
+    });
+
+    it('rejects a table that is absent from the updated rows registry', function(){
+        const acc = {};
+        assert.throws(() => add(acc, 'sync_halt', [{ action_index: 1 }]), /unregistered table/);
+        assert.deepStrictEqual(acc, {});
     });
 });

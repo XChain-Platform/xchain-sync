@@ -28,8 +28,8 @@ const MODULE = path.join(ROOT, 'src/health/carrier_logic.js');
 const STATE_HASH_REL = 'src/consensus/state_hash.js';
 const STATE_HASH_GATED_REL = 'src/consensus/state_hash/gated_sections.js';
 const STATE_HASH_GATED_REPIN = Object.freeze({
-    from: 'c7c6294a0ce1142c181243916524a5934c1de1d1d5d163066385e1588334b3b7',
-    to: '462a5e17f8ba99b2c22cee34fec78b80802d8b24efd20552fea0856d79537ca1',
+    from: '462a5e17f8ba99b2c22cee34fec78b80802d8b24efd20552fea0856d79537ca1',
+    to: '0466f9488b3f5108bd12c9474de96fb4253664028d55413be0e7c266e1257c6f',
 });
 const health = require(MODULE);
 const logicPin = require(path.join(ROOT, 'bin/lib/carrier_logic_pin.js'));
