@@ -370,6 +370,15 @@
  *       2026-12-03-deploy-chunk-bounded-read-index, a non-unique secondary index on
  *       `deploy_chunks` recorded index-only. Decoder is unaffected and stays at 5.
  *
+ * Index-only frontier record (no version bump): two 2026-12-05 migrations add
+ *       non-unique secondary indexes only. 2026-12-05-explorer-read-indexes adds
+ *       indexes to the replicated `blocks`, `contracts` and `contract_executions`
+ *       tables, while 2026-12-05-contract-delegation-slot-composite-idx adds slot
+ *       lookup indexes to three replicated contract delegation tables. Neither
+ *       changes replicated columns nor payload shape. The same frontier date carries
+ *       2026-12-05-stats-read-model-tables, which creates only the operator-local
+ *       `stats_*` tables that never ship. Indexer stays at 25 and decoder stays at 5.
+ *
  * MIGRATION_FRONTIER is the machine-readable half of that accounting: `through`
  * is the newest migration DATE whose replicated DDL is folded into the version
  * above. `before` names the earlier files with replicated DDL so a newly added
