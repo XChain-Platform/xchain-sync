@@ -35,7 +35,7 @@ const VENUE_ENV = { XC_ROLLCALL_REGTEST_ACTIVATION: 'armed', XC_ROLLCALL_GATES_R
 const SHARED_ROW_FILES = ['shared_rows.js', 'shared_rows_1.js', 'shared_rows_2.js',
     'shared_rows_3.js', 'shared_rows_4.js', 'shared_rows_5.js'];
 const INDEXER_CANONICAL_BLOBS = {
-    'shared_rows.js':   'e4a16bc6e121ae1aa14a52788ecb836fd4c4cce6',
+    'shared_rows.js':   '8b68fdbee5a30a04857e1906ce739b921914cb0f',
     'shared_rows_1.js': '74f9b3d2fe630209f61a202a185076c8b9bbee31',
     'shared_rows_2.js': 'a122154e5c35f5d0c93a66d0d4fbad4105ffb96a',
     'shared_rows_3.js': '5b175c89a5663d0cba3eea7277efdb3bd5e29455',
@@ -43,7 +43,7 @@ const INDEXER_CANONICAL_BLOBS = {
     'shared_rows_5.js': '9a4f36d40caa39a7780fe875a7a26a146897e17e',
 };
 const INDEXER_CANONICAL_SHA256 = {
-    'shared_rows.js':   'a834741de0cc8e04350fcc0ecd1b8376ede2cc5c730a486ee56ce9067d573f71',
+    'shared_rows.js':   '0254f4ce8e68ffebc9701062ff61f5a7f0ba32fff90b184d4d183c13a4f0e281',
     'shared_rows_1.js': '9f5e50407eb9e3a13785c7f15e716e50849fdff1be853ed3080904e1d90e7267',
     'shared_rows_2.js': 'f9a773b6b9b343b9774bc13bd9a4d62c08235a9bec1e1511bb423ef4aa6a54c4',
     'shared_rows_3.js': '383eb2c9428da240376f2c2045f327fa606f64754a70bab3d5d759ba5e6b3c84',
