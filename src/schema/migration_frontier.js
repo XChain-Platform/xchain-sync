@@ -16,7 +16,7 @@
 
 module.exports = {
     indexer: {
-        through: '2026-12-05',
+        through: '2026-12-06',
         before: [
             '2026-05-30-balances-composite-index.sql',
             '2026-06-03-unique-full-column-index-addresses.sql',
@@ -97,18 +97,15 @@ module.exports = {
             '2026-11-19-vote-watermark-action-index-idx.sql',
             '2026-12-01-state-tree-nodes-drop-child-indexes.sql',
             '2026-12-03-attest-mirror-lap-position.sql',
-            '2026-12-03-deploy-chunk-bounded-read-index.sql'
+            '2026-12-03-deploy-chunk-bounded-read-index.sql',
+            '2026-12-05-contract-delegation-slot-composite-idx.sql'
         ],
         accounted: [
-            '2026-12-05-contract-delegation-slot-composite-idx.sql'
+            '2026-12-06-anchor-actions-body-sha256.sql'
         ],
         hashes: {
-            '2026-12-05-contract-delegation-slot-composite-idx.sql': '7c99396b7a3f726c4e05b0545a36f3c5822e32cc4aa64f4b7ac857bd7cad6e0c'
-        },
-        // Index-only: 2026-12-05-contract-delegation-slot-composite-idx.sql adds non-unique slot indexes on contract_delegations, contract_stakes and contract_unstakes.
-        indexOnly: [
-            '2026-12-05-contract-delegation-slot-composite-idx.sql'
-        ]
+            '2026-12-06-anchor-actions-body-sha256.sql': 'ac0d90f2ebd7c04da850eac999860018a41dfb4e5c9bdf67f77aeede31b5294f'
+        }
     },
     decoder: {
         through: '2026-08-22',
