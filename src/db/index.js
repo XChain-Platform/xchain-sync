@@ -768,7 +768,15 @@ class Database {
             // block_index_doge, and the mirrored-checkpoint candidate read ranges on
             // (chain, network, block_index). No other key serves either.
             { table: 'anchor_actions',    indexName: 'idx_anchor_block_doge', columns: '(block_index_doge)', migration: 'anchor-actions-idx-anchor-block-doge' },
-            { table: 'state_checkpoints', indexName: 'idx_chain_block',       columns: '(chain, network, block_index)', migration: 'state-checkpoints-idx-chain-block' }
+            { table: 'state_checkpoints', indexName: 'idx_chain_block',       columns: '(chain, network, block_index)', migration: 'state-checkpoints-idx-chain-block' },
+            // Explorer block windows anchor on time and use block index as their stable tie breaker.
+            { table: 'blocks', indexName: 'block_time', columns: '(block_time, block_index)', migration: 'blocks-block-time' },
+            // Explorer contract statistics seek contracts by their containing block.
+            { table: 'contracts', indexName: 'block_index', columns: '(block_index)', migration: 'contracts-block-index' },
+            // Explorer gas statistics seek executions by gas used and action index.
+            { table: 'contract_executions', indexName: 'gas_used', columns: '(gas_used, action_index)', migration: 'contract-executions-gas-used' },
+            // Explorer method statistics seek executions by method prefix and action index.
+            { table: 'contract_executions', indexName: 'method_name', columns: '(method_name(191), action_index)', migration: 'contract-executions-method-name' }
         ];
         for(let { table, indexName, migration } of ensureIndexes){
             let tableRows = await this.doQuery(
