@@ -151,6 +151,21 @@ function isWeightedEntry(v){
     return Number.isFinite(w) && w >= 0;
 }
 
+function collectValidSigners(canonical, sigs, qualified){
+    let seen = new Set(), validSigners = [];
+    for (let s of sigs){
+        let pk  = String(s && s.pubkey || '').toLowerCase();
+        let sig = String(s && s.sig || '');
+        if (!pk || seen.has(pk) || !qualified.has(pk)) continue;
+        // Only mark a pubkey "seen" once its signature actually verifies. Marking on
+        // first encounter would let a garbage-then-valid pair of entries for the same
+        // qualified validator suppress the real signature (order-dependent quorum
+        // under-count), which fails a legitimately-quorate checkpoint closed.
+        if (verifySignature(canonical, sig, pk)){ seen.add(pk); validSigners.push(pk); }
+    }
+    return validSigners;
+}
+
 // Verify a checkpoint against the `oracle_publish` set qualified at its snapshot_block
 // (typically the explorer verify endpoint's `validators`, or an independently fetched
 // set). Each validator entry is either a bare 64-hex pubkey, in the legacy count regime,
@@ -191,17 +206,8 @@ function verifyCheckpoint(checkpoint, validators){
     }
     if (!Array.isArray(sigs)) sigs = [];
 
-    let validSigs = 0, seen = new Set(), validSigners = [];
-    for (let s of sigs){
-        let pk  = String(s && s.pubkey || '').toLowerCase();
-        let sig = String(s && s.sig || '');
-        if (!pk || seen.has(pk) || !qualified.has(pk)) continue;
-        // Only mark a pubkey "seen" once its signature actually verifies. Marking on
-        // first encounter would let a garbage-then-valid pair of entries for the same
-        // qualified validator suppress the real signature (order-dependent quorum
-        // under-count), which fails a legitimately-quorate checkpoint closed.
-        if (verifySignature(canonical, sig, pk)){ seen.add(pk); validSigs++; validSigners.push(pk); }
-    }
+    let validSigners = collectValidSigners(canonical, sigs, qualified);
+    let validSigs = validSigners.length;
 
     let valid;
     if (weighted){
