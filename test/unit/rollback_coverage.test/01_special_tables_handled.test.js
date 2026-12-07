@@ -28,7 +28,15 @@ const lifecycle = require('../../../src/table_lifecycle');
 const ROLLBACK_JS = path.resolve(__dirname, '../../../src/client/rollback.js');
 
 // Tables rebuilt wholesale by a helper rather than by a statement naming them.
-const HELPER_COVERED = { balances: /balanceHelpers\.rebuildBalances\(this\.db\)/ };
+const HELPER_COVERED = {
+    balances: /balanceHelpers\.rebuildBalances\(this\.db\)/,
+    stats_counts: /stats\.applyRollback\(this\.db/,
+    stats_members: /stats\.applyRollback\(this\.db/,
+    stats_token: /stats\.applyRollback\(this\.db/,
+    stats_address: /stats\.applyRollback\(this\.db/,
+    stats_dispenser: /stats\.applyRollback\(this\.db/,
+    stats_market: /stats\.applyRollback\(this\.db/
+};
 
 // Code-only text: comments cut, quotes blanked, `+` joins and whitespace collapsed.
 function normalizedSource(src){
