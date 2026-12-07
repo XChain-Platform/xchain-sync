@@ -44,6 +44,8 @@ function createMockRollback(){
 }
 
 function registerClientSyncHooks(assignState){
+    let activeSync;
+
     beforeEach(function(){
         let db = createMockDb();
         let applier = createMockApplier();
@@ -57,13 +59,19 @@ function registerClientSyncHooks(assignState){
         };
         let util = new Utility();
         let sync = new ClientSync('bitcoin', 'mainnet', db, applier, rollback, hashVerifier, config, util);
+        activeSync = sync;
         assignState({ sync, db, applier, rollback, hashVerifier, config, util });
         sinon.stub(console, 'log');
         sinon.stub(console, 'error');
     });
 
-    afterEach(function(){
-        sinon.restore();
+    afterEach(async function(){
+        try {
+            await activeSync.stop();
+        } finally {
+            activeSync = null;
+            sinon.restore();
+        }
     });
 }
 

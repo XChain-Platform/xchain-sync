@@ -106,13 +106,31 @@ function envNames(keyFn, chain, network) {
  * @type {Record<string, Array<{pubkey:string, weight:string, source:string}> | null>}
  */
 const PINNED = {
-    'BTC:mainnet':  null,   // FILL AT LAUNCH
+    'BTC:mainnet':  [
+        { pubkey: '61bbd679551e9c61e5a60efb21cb4014b26d4d58f331687c1f436b1604278bb3', weight: '25000.00000000', source: '1Verify1vi11HodauDsRcsKbzshUyasdW' },
+        { pubkey: '561d8500315b6b6d08d43008bd53b63362f7bf8e29d8a84a7cca4d13df1cda82', weight: '25000.00000000', source: '1Verify2BwbHv7ixwu7nUqpNcoZmMNEZ9' },
+        { pubkey: '3e57aea273a4dd4b8a437b5adc063a30430c5690f43f549d38051e04f20e2a3c', weight: '25000.00000000', source: '1Verify3UbCvjygFEfFYDMY1pfvRUPiXF' },
+        { pubkey: '7c5bc075de5a401873efc349696d8d448e37430d3d4b0a0b5e0cee4a50d53005', weight: '25000.00000000', source: '1Verify4AqdJ9Uup5F4rPY7LE92TC21fQ' },
+        { pubkey: '7c0ed53b32fde969a44e03e6538f95994de32c27ecdb69409a287e5e3026ca36', weight: '25000.00000000', source: '1Verify5mVLUKjGpSjJHQD5n86kyPM2M1' },
+    ],   // FILL AT LAUNCH
     'BTC:testnet':  TESTNET_VALIDATORS,
     'BTC:regtest':  null,
-    'LTC:mainnet':  null,   // FILL AT LAUNCH
+    'LTC:mainnet':  [
+        { pubkey: '61bbd679551e9c61e5a60efb21cb4014b26d4d58f331687c1f436b1604278bb3', weight: '25000.00000000', source: '1Verify1vi11HodauDsRcsKbzshUyasdW' },
+        { pubkey: '561d8500315b6b6d08d43008bd53b63362f7bf8e29d8a84a7cca4d13df1cda82', weight: '25000.00000000', source: '1Verify2BwbHv7ixwu7nUqpNcoZmMNEZ9' },
+        { pubkey: '3e57aea273a4dd4b8a437b5adc063a30430c5690f43f549d38051e04f20e2a3c', weight: '25000.00000000', source: '1Verify3UbCvjygFEfFYDMY1pfvRUPiXF' },
+        { pubkey: '7c5bc075de5a401873efc349696d8d448e37430d3d4b0a0b5e0cee4a50d53005', weight: '25000.00000000', source: '1Verify4AqdJ9Uup5F4rPY7LE92TC21fQ' },
+        { pubkey: '7c0ed53b32fde969a44e03e6538f95994de32c27ecdb69409a287e5e3026ca36', weight: '25000.00000000', source: '1Verify5mVLUKjGpSjJHQD5n86kyPM2M1' },
+    ],   // FILL AT LAUNCH
     'LTC:testnet':  TESTNET_VALIDATORS,
     'LTC:regtest':  null,
-    'DOGE:mainnet': null,   // FILL AT LAUNCH
+    'DOGE:mainnet': [
+        { pubkey: '61bbd679551e9c61e5a60efb21cb4014b26d4d58f331687c1f436b1604278bb3', weight: '25000.00000000', source: '1Verify1vi11HodauDsRcsKbzshUyasdW' },
+        { pubkey: '561d8500315b6b6d08d43008bd53b63362f7bf8e29d8a84a7cca4d13df1cda82', weight: '25000.00000000', source: '1Verify2BwbHv7ixwu7nUqpNcoZmMNEZ9' },
+        { pubkey: '3e57aea273a4dd4b8a437b5adc063a30430c5690f43f549d38051e04f20e2a3c', weight: '25000.00000000', source: '1Verify3UbCvjygFEfFYDMY1pfvRUPiXF' },
+        { pubkey: '7c5bc075de5a401873efc349696d8d448e37430d3d4b0a0b5e0cee4a50d53005', weight: '25000.00000000', source: '1Verify4AqdJ9Uup5F4rPY7LE92TC21fQ' },
+        { pubkey: '7c0ed53b32fde969a44e03e6538f95994de32c27ecdb69409a287e5e3026ca36', weight: '25000.00000000', source: '1Verify5mVLUKjGpSjJHQD5n86kyPM2M1' },
+    ],   // FILL AT LAUNCH
     'DOGE:testnet': TESTNET_VALIDATORS,
     'DOGE:regtest': null,
 };
@@ -134,13 +152,13 @@ Object.freeze(PINNED);
  * An explicit VERIFY_CHECKPOINT_QUORUM env value overrides every key.
  */
 const CHECKPOINT_QUORUM_DEFAULTS = Object.freeze({
-    'BTC:mainnet':  false,  // ON AT LAUNCH FILL
+    'BTC:mainnet':  true,  // ON AT LAUNCH FILL
     'BTC:testnet':  true,
     'BTC:regtest':  false,
-    'LTC:mainnet':  false,  // ON AT LAUNCH FILL
+    'LTC:mainnet':  true,  // ON AT LAUNCH FILL
     'LTC:testnet':  true,
     'LTC:regtest':  false,
-    'DOGE:mainnet': false,  // ON AT LAUNCH FILL
+    'DOGE:mainnet': true,  // ON AT LAUNCH FILL
     'DOGE:testnet': true,
     'DOGE:regtest': false,
 });

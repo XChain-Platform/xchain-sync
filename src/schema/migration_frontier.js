@@ -16,7 +16,7 @@
 
 module.exports = {
     indexer: {
-        through: '2026-12-05',
+        through: '2026-12-06',
         before: [
             '2026-05-30-balances-composite-index.sql',
             '2026-06-03-unique-full-column-index-addresses.sql',
@@ -97,25 +97,26 @@ module.exports = {
             '2026-11-19-vote-watermark-action-index-idx.sql',
             '2026-12-01-state-tree-nodes-drop-child-indexes.sql',
             '2026-12-03-attest-mirror-lap-position.sql',
-            '2026-12-03-deploy-chunk-bounded-read-index.sql'
-        ],
-        accounted: [
+            '2026-12-03-deploy-chunk-bounded-read-index.sql',
             '2026-12-05-contract-delegation-slot-composite-idx.sql',
             '2026-12-05-explorer-read-indexes.sql',
             '2026-12-05-stats-read-model-tables.sql'
         ],
+        accounted: [
+            '2026-12-06-anchor-actions-body-sha256.sql'
+        ],
         hashes: {
-            '2026-12-05-contract-delegation-slot-composite-idx.sql':
-                '7c99396b7a3f726c4e05b0545a36f3c5822e32cc4aa64f4b7ac857bd7cad6e0c',
+            '2026-12-06-anchor-actions-body-sha256.sql':
+                'ac0d90f2ebd7c04da850eac999860018a41dfb4e5c9bdf67f77aeede31b5294f'
+        },
+        historicalHashes: {
             '2026-12-05-explorer-read-indexes.sql':
                 '84412981ba042f4b03f39136d0bc7cd3ea28a48381859e07d93feccf964f8098',
             '2026-12-05-stats-read-model-tables.sql':
                 '95bb0afaff66e00e04d759d48d561bf0622ff305ce73e0add0eabde4b59f1439'
         },
-        // Index-only: contract delegation slot indexes are non-unique secondary indexes on replicated tables.
         // Index-only: explorer read indexes are non-unique secondary indexes on replicated tables.
         indexOnly: [
-            '2026-12-05-contract-delegation-slot-composite-idx.sql',
             '2026-12-05-explorer-read-indexes.sql'
         ]
     },

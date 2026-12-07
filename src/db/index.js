@@ -492,6 +492,9 @@ class Database {
             // fail its INSERT with errno 1054.
             { table: 'state_tree_roots', column: 'balances_root_escrow_shadow',
               migration: 'state-tree-roots-balances-root-escrow-shadow' },
+            // Existing replicas need the source digest column before SELECT * rows arrive.
+            { table: 'anchor_actions', column: 'body_sha256',
+              migration: 'anchor-actions-body-sha256' },
             // The key-rebuild preconditions ride the same ADD COLUMN loop, so the columns
             // land in this step and the rebuilds that name them run against a converged
             // table later in the SAME startup. Both are NOT NULL DEFAULT 0, so the add
