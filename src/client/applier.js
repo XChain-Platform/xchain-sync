@@ -33,6 +33,8 @@ const { OPERATOR_LOCAL_TABLES, SOURCE_UNSTREAMED_TABLES, REPLICA_LEDGER_TABLES, 
 const lifecycle           = require('../table_lifecycle');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { assertSourceTables } = require('./apply_table_policy');
+const stats = require('../stats/engine.js');
+const envConfig = require('../config');
 const util = require('node:util');
 const { getLogger } = require('../observability');
 const logger = getLogger();
@@ -50,6 +52,17 @@ const REPLICA_APPLY_STALL_MS = 5000;
 // Snapshot DELETE preserves this table's allocator, but rollback can mint local
 // ids that must stay at or below the source allocator carried by later rows.
 const POST_SNAPSHOT_AUTO_INCREMENT_TABLES = Object.freeze(['validator_rewards']);
+
+function ensureStatsQueryInterface(db){
+    if(db && typeof db.doQueryStrict !== 'function' && typeof db.doQuery === 'function'){
+        Object.defineProperty(db, 'doQueryStrict', {
+            configurable: true,
+            writable: true,
+            value: (query, args, conn) => db.doQuery(query, args, conn, { rethrow: true })
+        });
+    }
+    return db;
+}
 
 // Tables whose presence in a block/catch-up payload can change a token's
 // ownership-escrow gate (a GIVE_OWNERSHIP offer opening or its status moving to a
@@ -327,6 +340,10 @@ class ClientApplier {
         if(data.credits || data.debits)
             await this.rebuildBalancesTouchedBy(data.credits, data.debits);
         await this.updateBlockStateCommitment(payload, data);
+        if(envConfig.statsReadModelEnabledFromEnv()){
+            const ctx = { coin: this.coinTicker, network: this.network };
+            await stats.refreshForBlock(ensureStatsQueryInterface(this.db), payload.block_index, ctx);
+        }
     }
 
     async updateBlockStateCommitment(payload, data){
@@ -558,6 +575,9 @@ class ClientApplier {
             if(this.shouldSeedSnapshotRoots(snapshotData, dbType))
                 await seedSnapshotRoots(this.db, this.coinTicker, this.network, snapshotData.block_height);
 
+            if(dbType === 'indexer' && envConfig.statsReadModelEnabledFromEnv())
+                await stats.restartAll(ensureStatsQueryInterface(this.db));
+
             if((await this.db.commitTransaction()) === false)
                 throw new Error('full snapshot: no open transaction at commit; nothing was committed');
             await this.resetPostSnapshotAutoIncrement();
@@ -683,6 +703,20 @@ class ClientApplier {
                 // bootstrapped replicas must run VERIFY_STATE_COMMITMENT=false).
                 if(isStateCommitmentActive(snapshotData.block_height, this.network, this.coinTicker))
                     await seedSnapshotRoots(this.db, this.coinTicker, this.network, snapshotData.block_height);
+                if(snapshotData.since_block != null && envConfig.statsReadModelEnabledFromEnv()){
+                    const statsBlock = snapshotData.block_height == null
+                        ? snapshotData.since_block : snapshotData.block_height;
+                    const ctx = {
+                        coin: this.coinTicker,
+                        network: this.network,
+                        asOfBlock: statsBlock
+                    };
+                    await stats.refreshRange(
+                        ensureStatsQueryInterface(this.db),
+                        snapshotData.since_block, statsBlock, ctx);
+                    await stats.refreshFromDump(
+                        ensureStatsQueryInterface(this.db), snapshotData.tables, ctx);
+                }
             }
             if((await this.db.commitTransaction()) === false)
                 throw new Error('incremental snapshot: no open transaction at commit; nothing was committed');

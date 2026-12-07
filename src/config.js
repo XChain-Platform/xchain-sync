@@ -201,6 +201,10 @@ function assertBootstrapDepthChains(config, chains){
     );
 }
 
+function statsReadModelEnabledFromEnv(){
+    return process.env.SYNC_STATS_READ_MODEL !== 'off';
+}
+
 module.exports = {
 
     // Environment reads that happen at CALL time, kept here so this file stays the
@@ -234,6 +238,9 @@ module.exports = {
 
     /** The replication connection to measure replica lag on, empty when unset. */
     replicaConnectionFromEnv: () => process.env.SYNC_REPLICA_CONNECTION,
+
+    /** Whether replica writes maintain the follower-local explorer read model. */
+    statsReadModelEnabledFromEnv,
 
     /**
      * One variable whose NAME the caller computes (a per-chain key such as
@@ -345,6 +352,9 @@ function addClientDatabaseConfig(config){
     // Client mode settings
     config['SYNC_SOURCES']   = process.env.SYNC_SOURCES || '';
     config['VERIFY_HASHES']  = (process.env.VERIFY_HASHES || '').toLowerCase() !== 'false';
+    // Maintain follower-local explorer stats on replica writes. Default ON;
+    // set SYNC_STATS_READ_MODEL=off to skip every replica stats hook.
+    config['SYNC_STATS_READ_MODEL'] = statsReadModelEnabledFromEnv();
     config['REPLICA_DB_HOST'] = process.env.REPLICA_DB_HOST;
     config['REPLICA_DB_PORT'] = parseIntMin1(process.env.REPLICA_DB_PORT, 3306);
     config['REPLICA_DB_USER'] = process.env.REPLICA_DB_USER;
