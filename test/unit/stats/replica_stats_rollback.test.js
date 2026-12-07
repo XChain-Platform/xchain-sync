@@ -8,6 +8,7 @@ const sinon = require('sinon');
 const proxyquire = require('proxyquire').noPreserveCache();
 const Utility = require('../../../src/util');
 const realBalanceHelpers = require('../../../src/db/balance_helpers');
+const realStats = require('../../../src/stats/engine');
 const realTokenRefold = require('../../../src/db/token_refold');
 
 function callIndex(events, name){
@@ -32,6 +33,10 @@ describe('replica stats rollback', function(){
             dbType: 'indexer',
             doQuery: sinon.stub().callsFake(async query => {
                 events.push('query:' + String(query));
+                return [];
+            }),
+            doQueryStrict: sinon.stub().callsFake(async query => {
+                events.push('strict-query:' + String(query));
                 return [];
             }),
             getFirstActionIndex: sinon.stub().callsFake(async () => {
@@ -97,11 +102,34 @@ describe('replica stats rollback', function(){
     });
 
     it('commits when a stats family error is contained by the stats engine', async function(){
-        stats.applyRollback.callsFake(async () => events.push('stats-family-reset'));
+        const family = {
+            name: 'token',
+            scopes: ['token'],
+            statsTables: ['stats_token'],
+            apply: sinon.stub().callsFake(async () => {
+                events.push('stats-family-error');
+                throw new Error('family apply failed');
+            })
+        };
+        stats.applyRollback.callsFake((database, collected, toBlock, ctx) =>
+            realStats.applyRollback(database, collected, toBlock,
+                Object.assign({}, ctx, { families: [family] })));
 
         await rollback();
 
-        assert.ok(callIndex(events, 'stats-family-reset') < callIndex(events, 'commit'));
+        const countsReset = 'strict-query:DELETE FROM stats_counts WHERE scope IN (?)';
+        const membersReset = 'strict-query:DELETE FROM stats_members WHERE scope IN (?)';
+        const tableReset = 'strict-query:DELETE FROM stats_token';
+        assert.strictEqual(family.apply.calledOnce, true);
+        assert.ok(callIndex(events, 'stats-family-error') < callIndex(events, countsReset));
+        assert.ok(callIndex(events, countsReset) < callIndex(events, membersReset));
+        assert.ok(callIndex(events, membersReset) < callIndex(events, tableReset));
+        assert.ok(callIndex(events, tableReset) < callIndex(events, 'commit'));
+        assert.strictEqual(db.doQueryStrict.withArgs(
+            'DELETE FROM stats_counts WHERE scope IN (?)', ['token']).callCount, 1);
+        assert.strictEqual(db.doQueryStrict.withArgs(
+            'DELETE FROM stats_members WHERE scope IN (?)', ['token']).callCount, 1);
+        assert.strictEqual(db.doQueryStrict.withArgs('DELETE FROM stats_token').callCount, 1);
         assert.strictEqual(db.commitTransaction.calledOnce, true);
         assert.strictEqual(db.rollbackTransaction.called, false);
     });
