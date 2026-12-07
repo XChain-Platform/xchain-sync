@@ -14,7 +14,13 @@ const replicaStats = require('../../../src/stats/engine.js');
 
 const SQL_DIR = process.env.XCHAIN_INDEXER_SQL_PATH;
 if(!SQL_DIR) throw new Error('XCHAIN_INDEXER_SQL_PATH is required');
-const sourceStats = require(path.join(SQL_DIR, '..', 'stats', 'engine.js'));
+const SOURCE_ROOTS = [
+    path.join(SQL_DIR, '..'),
+    path.join(__dirname, '..', '..', '..', '..', 'xchain-indexer', 'src')
+];
+const SOURCE_ROOT = SOURCE_ROOTS.find(root => fs.existsSync(path.join(root, 'stats', 'engine.js')));
+if(!SOURCE_ROOT) throw new Error('xchain-indexer stats engine is required');
+const sourceStats = require(path.join(SOURCE_ROOT, 'stats', 'engine.js'));
 
 const TABLE_FILES = [
     'blocks.sql', 'transactions.sql', 'actions.sql',
@@ -68,8 +74,11 @@ function toSqlite(ddl){
 function makeVenue(){
     const { DatabaseSync } = require('node:sqlite');
     const sqlite = new DatabaseSync(':memory:');
-    for(const file of TABLE_FILES)
-        sqlite.exec(toSqlite(fs.readFileSync(path.join(SQL_DIR, file), 'utf8')));
+    for(const file of TABLE_FILES){
+        const configured = path.join(SQL_DIR, file);
+        const source = fs.existsSync(configured) ? configured : path.join(SOURCE_ROOT, 'sql', file);
+        sqlite.exec(toSqlite(fs.readFileSync(source, 'utf8')));
+    }
     const sql = {
         db: sqlite,
         insert(table, row){
@@ -594,6 +603,68 @@ function purgeOrphans(venue, fromBlock){
     sql.db.prepare('DELETE FROM blocks WHERE block_index>=?').run(fromBlock);
 }
 
+function makeRollbackDb(venue, events){
+    const query = venue.db.doQuery;
+    let phase = 'collect';
+    return {
+        dbType: 'indexer',
+        doQuery(statement, args){
+            if(phase === 'rollback') return Promise.resolve([]);
+            return query(statement, args);
+        },
+        doQueryStrict: query,
+        getFirstActionIndex: async () => actionIndex(22, 1),
+        getLastBlock: async () => 30,
+        getStatusId: async () => null,
+        beginTransaction: async () => {
+            phase = 'rollback';
+            purgeOrphans(venue, 21);
+            events.push('purge');
+            return true;
+        },
+        commitTransaction: async () => true,
+        rollbackTransaction: async () => true,
+        applyStats(){ phase = 'apply'; }
+    };
+}
+
+async function rollbackThroughClient(venue){
+    const ClientRollback = require('../../../src/client/rollback');
+    const events = [];
+    const db = makeRollbackDb(venue, events);
+    const rollback = new ClientRollback(db, {
+        startTimer: () => 0,
+        getTimer: () => '0ms'
+    }, 'bitcoin', 'regtest');
+    rollback.blockTables = [];
+    rollback.indexTables = [];
+    rollback.dataTables = [];
+
+    const collectRange = replicaStats.collectRange;
+    const applyRollback = replicaStats.applyRollback;
+    let collected;
+    replicaStats.collectRange = async (...args) => {
+        events.push('collect');
+        assert.deepStrictEqual(args.slice(1), [21, 30, { coin: 'BTC', network: 'regtest' }]);
+        collected = await collectRange(...args);
+        return collected;
+    };
+    replicaStats.applyRollback = async (...args) => {
+        events.push('apply');
+        assert.strictEqual(args[1], collected);
+        assert.deepStrictEqual(args.slice(2), [20, { coin: 'BTC', network: 'regtest' }]);
+        db.applyStats();
+        return applyRollback(...args);
+    };
+    try {
+        await rollback.rollbackIndexer(21);
+    } finally {
+        replicaStats.collectRange = collectRange;
+        replicaStats.applyRollback = applyRollback;
+    }
+    assert.deepStrictEqual(events, ['collect', 'purge', 'apply']);
+}
+
 describe('replica stats equivalence @regression @tier1', function(){
     this.timeout(60000);
 
@@ -609,11 +680,7 @@ describe('replica stats equivalence @regression @tier1', function(){
             assertEquivalent(source30, catchUp, 'replica catch-up');
             assertMismatchRejected(source30, replicaLive);
 
-            const collected = await replicaStats.collectRange(
-                rolled.db, 21, 30, { coin: 'BTC', network: 'regtest' });
-            purgeOrphans(rolled, 21);
-            await replicaStats.applyRollback(
-                rolled.db, collected, 20, { coin: 'BTC', network: 'regtest' });
+            await rollbackThroughClient(rolled);
             assertEquivalent(source20, rolled, 'replica rollback');
         } finally {
             source30.close();
@@ -626,8 +693,8 @@ describe('replica stats equivalence @regression @tier1', function(){
 
     it('uses the current indexer schema and a distinct source engine', function(){
         assert.notStrictEqual(sourceStats, replicaStats);
-        assert.strictEqual(path.dirname(require.resolve(path.join(SQL_DIR, '..', 'stats', 'engine.js'))),
-            path.join(SQL_DIR, '..', 'stats'));
+        assert.strictEqual(path.dirname(require.resolve(path.join(SOURCE_ROOT, 'stats', 'engine.js'))),
+            fs.realpathSync(path.join(SOURCE_ROOT, 'stats')));
         assert.ok(Number.isInteger(SCHEMA_VERSION.indexer));
     });
 });
