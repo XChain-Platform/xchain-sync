@@ -31,6 +31,7 @@ const { isStateCommitmentActive, isStateCommitmentActivationBlock } = require('.
 const { coinTicker }      = require('../consensus-constants');
 const { OPERATOR_LOCAL_TABLES, SOURCE_UNSTREAMED_TABLES, REPLICA_LEDGER_TABLES, orderSnapshotTables } = require('../server/snapshot_builder');
 const lifecycle           = require('../table_lifecycle');
+const Database            = require('../db');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { assertSourceTables } = require('./apply_table_policy');
 const stats = require('../stats/engine.js');
@@ -53,15 +54,19 @@ const REPLICA_APPLY_STALL_MS = 5000;
 // ids that must stay at or below the source allocator carried by later rows.
 const POST_SNAPSHOT_AUTO_INCREMENT_TABLES = Object.freeze(['validator_rewards']);
 
-function ensureStatsQueryInterface(db){
-    if(db && typeof db.doQueryStrict !== 'function' && typeof db.doQuery === 'function'){
-        Object.defineProperty(db, 'doQueryStrict', {
-            configurable: true,
-            writable: true,
-            value: (query, args, conn) => db.doQuery(query, args, conn, { rethrow: true })
-        });
-    }
-    return db;
+function statsHooksEnabled(db){
+    return db instanceof Database && db.dbType === 'indexer' &&
+        envConfig.statsReadModelEnabledFromEnv();
+}
+
+function boundedStatsRange(snapshotData){
+    const from = Number(snapshotData.since_block);
+    const to = Number(snapshotData.block_height);
+    if(snapshotData.block_height == null || !Number.isSafeInteger(from) || from < 0 ||
+            !Number.isSafeInteger(to) || to < from)
+        throw new Error('Invalid incremental stats range: ' + snapshotData.since_block + '..' +
+            snapshotData.block_height);
+    return { from: snapshotData.since_block, to: snapshotData.block_height };
 }
 
 // Tables whose presence in a block/catch-up payload can change a token's
@@ -340,9 +345,9 @@ class ClientApplier {
         if(data.credits || data.debits)
             await this.rebuildBalancesTouchedBy(data.credits, data.debits);
         await this.updateBlockStateCommitment(payload, data);
-        if(envConfig.statsReadModelEnabledFromEnv()){
+        if(statsHooksEnabled(this.db)){
             const ctx = { coin: this.coinTicker, network: this.network };
-            await stats.refreshForBlock(ensureStatsQueryInterface(this.db), payload.block_index, ctx);
+            await stats.refreshForBlock(this.db, payload.block_index, ctx);
         }
     }
 
@@ -575,8 +580,8 @@ class ClientApplier {
             if(this.shouldSeedSnapshotRoots(snapshotData, dbType))
                 await seedSnapshotRoots(this.db, this.coinTicker, this.network, snapshotData.block_height);
 
-            if(dbType === 'indexer' && envConfig.statsReadModelEnabledFromEnv())
-                await stats.restartAll(ensureStatsQueryInterface(this.db));
+            if(statsHooksEnabled(this.db))
+                await stats.restartAll(this.db);
 
             if((await this.db.commitTransaction()) === false)
                 throw new Error('full snapshot: no open transaction at commit; nothing was committed');
@@ -703,19 +708,15 @@ class ClientApplier {
                 // bootstrapped replicas must run VERIFY_STATE_COMMITMENT=false).
                 if(isStateCommitmentActive(snapshotData.block_height, this.network, this.coinTicker))
                     await seedSnapshotRoots(this.db, this.coinTicker, this.network, snapshotData.block_height);
-                if(snapshotData.since_block != null && envConfig.statsReadModelEnabledFromEnv()){
-                    const statsBlock = snapshotData.block_height == null
-                        ? snapshotData.since_block : snapshotData.block_height;
+                if(snapshotData.since_block != null && statsHooksEnabled(this.db)){
+                    const range = boundedStatsRange(snapshotData);
                     const ctx = {
                         coin: this.coinTicker,
                         network: this.network,
-                        asOfBlock: statsBlock
+                        asOfBlock: range.to
                     };
-                    await stats.refreshRange(
-                        ensureStatsQueryInterface(this.db),
-                        snapshotData.since_block, statsBlock, ctx);
-                    await stats.refreshFromDump(
-                        ensureStatsQueryInterface(this.db), snapshotData.tables, ctx);
+                    await stats.refreshRange(this.db, range.from, range.to, ctx);
+                    await stats.refreshFromDump(this.db, snapshotData.tables, ctx);
                 }
             }
             if((await this.db.commitTransaction()) === false)
