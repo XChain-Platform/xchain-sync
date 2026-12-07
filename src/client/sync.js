@@ -49,7 +49,6 @@ const { retroactiveCapBlocks, admitRetroactiveRewind } = require('./retroactive_
 const replicatedTables = require('../schema/replicated_tables');
 const { parseCreateTableDdl } = require('../schema/create_table_ddl');
 const tableLifecycle = require('../table_lifecycle');
-const Database = require('../db');
 const stats = require('../stats/engine.js');
 const { isSchemaGapError } = require('../db/tables/schema_gap');
 const { SCHEMA_VERSION } = require('../schema/version');
@@ -3627,8 +3626,7 @@ class ClientSync {
             try {
                 await this.db.deleteAllRows(table);
                 if(rows.length) await this.applier.insertRows(table, rows);
-                if(this.db instanceof Database && this.dbType === 'indexer' &&
-                        envConfig.statsReadModelEnabledFromEnv())
+                if(this.dbType === 'indexer' && envConfig.statsReadModelEnabledFromEnv())
                     await stats.restartFamiliesReading(this.db, table);
                 if((await this.db.commitTransaction()) === false)
                     throw new Error('stream-table repair: no open transaction at commit');

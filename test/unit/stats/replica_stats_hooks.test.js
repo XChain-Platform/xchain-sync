@@ -7,7 +7,6 @@ const assert = require('assert');
 const sinon = require('sinon');
 const proxyquire = require('proxyquire').noPreserveCache();
 const { SCHEMA_VERSION } = require('../../../src/schema/version');
-const Database = require('../../../src/db');
 
 function position(events, name){
     const found = events.indexOf(name);
@@ -40,12 +39,10 @@ describe('replica stats write hooks', function(){
             isStateCommitmentActivationBlock: () => false
         };
         ClientApplier = proxyquire('../../../src/client/applier', {
-            '../db': Database,
             '../stats/engine.js': stats,
             '../consensus/gates/state_commitment_gate': gate
         });
         ClientSync = proxyquire('../../../src/client/sync', {
-            '../db': Database,
             '../stats/engine.js': stats
         });
         db = {
@@ -59,7 +56,6 @@ describe('replica stats write hooks', function(){
             getLastBlock: sinon.stub().resolves(20),
             deleteAllRows: sinon.stub().callsFake(async () => events.push('delete'))
         };
-        Object.setPrototypeOf(db, Database.prototype);
         const timer = { startTimer: () => 0, getTimer: () => '0ms' };
         applier = new ClientApplier(db, timer, 'bitcoin', 'regtest');
         sinon.stub(console, 'log');
@@ -106,14 +102,13 @@ describe('replica stats write hooks', function(){
             [db, 12, { coin: 'BTC', network: 'regtest' }]);
     });
 
-    it('does not enter the stats engine for a legacy database stub', async function(){
-        Object.setPrototypeOf(db, Object.prototype);
+    it('runs the stats engine for a database object without a Database prototype', async function(){
         sinon.stub(applier, 'updateBlockStateCommitment').resolves();
 
         await applier.applyBlockTransaction({ block_index: 12, data: {} });
 
-        assert.strictEqual(stats.refreshForBlock.called, false);
-        assert.strictEqual(db.doQueryStrict, undefined);
+        assert.strictEqual(stats.refreshForBlock.calledOnce, true);
+        assert.strictEqual(stats.refreshForBlock.firstCall.args[0], db);
         assert.strictEqual(db.commitTransaction.calledOnce, true);
     });
 
@@ -161,17 +156,34 @@ describe('replica stats write hooks', function(){
         assert.strictEqual(db.commitTransaction.calledOnce, true);
     });
 
-    it('rejects an incremental stats range without a finite upper bound', async function(){
+    it('falls back to since_block when an incremental fixture omits block_height', async function(){
         prepareSnapshotApplier();
 
-        await assert.rejects(() => applier.applyIncrementalSnapshotUntracked({
+        await applier.applyIncrementalSnapshotUntracked({
             schema_version: SCHEMA_VERSION.indexer,
             since_block: 20,
             tables: { blocks: [{ block_index: 20 }] }
-        }), /Invalid incremental stats range/);
+        });
+
+        assert.deepStrictEqual(stats.refreshRange.firstCall.args, [
+            db, 20, 20, { coin: 'BTC', network: 'regtest', asOfBlock: 20 }
+        ]);
+        assert.strictEqual(db.commitTransaction.calledOnce, true);
+    });
+
+    it('rejects negative, non-integer, and inverted incremental stats ranges', async function(){
+        prepareSnapshotApplier();
+        for(const [sinceBlock, blockHeight] of [[-1, 2], [1.5, 2], [3, 2]]){
+            await assert.rejects(() => applier.applyIncrementalSnapshotUntracked({
+                schema_version: SCHEMA_VERSION.indexer,
+                since_block: sinceBlock,
+                block_height: blockHeight,
+                tables: { blocks: [] }
+            }), /Invalid incremental stats range/);
+        }
 
         assert.strictEqual(stats.refreshRange.called, false);
-        assert.strictEqual(db.rollbackTransaction.calledOnce, true);
+        assert.strictEqual(db.rollbackTransaction.callCount, 3);
         assert.strictEqual(db.commitTransaction.called, false);
     });
 
