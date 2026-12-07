@@ -131,4 +131,15 @@ describe('replica stats rollback', function(){
         assert.deepStrictEqual(events.filter(event => /stats_/i.test(event)), []);
         assert.strictEqual(db.commitTransaction.calledOnce, true);
     });
+
+    it('preserves rollback behavior for legacy db stubs without a tip reader', async function(){
+        delete db.getLastBlock;
+
+        await rollback();
+
+        assert.strictEqual(stats.collectRange.called, false);
+        assert.strictEqual(stats.applyRollback.called, false);
+        assert.deepStrictEqual(events.filter(event => /stats_/i.test(event)), []);
+        assert.strictEqual(db.commitTransaction.calledOnce, true);
+    });
 });

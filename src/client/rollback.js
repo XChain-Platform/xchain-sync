@@ -305,7 +305,8 @@ class ClientRollback {
         // carries the same note (xchain-indexer/src/rollback/read_phase.js).
         let firstActionIndex = await this.db.getFirstActionIndex(block_index, null, { rethrow: true });
 
-        const statsEnabled = process.env.SYNC_STATS_READ_MODEL !== 'off';
+        const statsEnabled = process.env.SYNC_STATS_READ_MODEL !== 'off' &&
+            this.db && typeof this.db.getLastBlock === 'function';
         const statsCtx = { coin: this.coin, network: this.network };
         let collectedStats = null;
         if(statsEnabled){
