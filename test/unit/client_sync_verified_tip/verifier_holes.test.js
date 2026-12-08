@@ -18,9 +18,14 @@ const HashVerifier = require('../../../src/client/hash_verifier');
 const Utility = require('../../../src/util');
 const { buildClient, hashesAt, KEY } = require('../../helpers/verified_tip_client');
 const H = require('../../helpers/offline_replica');
+const envConfig = require('../../../src/config');
+
+function disableStatsReadModel(){
+    sinon.stub(envConfig, 'statsReadModelEnabledFromEnv').returns(false);
+}
 
 describe('ClientSync: a state-hash halt whose sync_halt write fails, then restart @regression', function(){
-    beforeEach(function(){ sinon.stub(console, 'log'); sinon.stub(console, 'error'); sinon.stub(console, 'warn'); sinon.stub(console, 'info'); });
+    beforeEach(function(){ disableStatsReadModel(); sinon.stub(console, 'log'); sinon.stub(console, 'error'); sinon.stub(console, 'warn'); sinon.stub(console, 'info'); });
     afterEach(function(){ sinon.restore(); });
 
     it('a restart must not resume past a live state_hash divergence whose halt write was lost', async function(){
@@ -54,7 +59,7 @@ describe('ClientSync: a state-hash halt whose sync_halt write fails, then restar
 });
 
 describe('ClientSync: bootstrapFromHeight walks every block of its window @regression', function(){
-    beforeEach(function(){ H.captureLogs(); });
+    beforeEach(function(){ H.captureLogs(); disableStatsReadModel(); });
     afterEach(function(){ H.sinon.restore(); });
 
     it('a tampered interior block of the bootstrap window must halt or stay above the marker', async function(){
@@ -80,7 +85,7 @@ describe('ClientSync: bootstrapFromHeight walks every block of its window @regre
 });
 
 describe('ClientSync: a reorg racing the verified-tip walk @regression', function(){
-    beforeEach(function(){ sinon.stub(console, 'log'); sinon.stub(console, 'error'); sinon.stub(console, 'warn'); sinon.stub(console, 'info'); });
+    beforeEach(function(){ disableStatsReadModel(); sinon.stub(console, 'log'); sinon.stub(console, 'error'); sinon.stub(console, 'warn'); sinon.stub(console, 'info'); });
     afterEach(function(){ sinon.restore(); });
 
     it('the durable marker must never sit above rows a reorg deleted', async function(){

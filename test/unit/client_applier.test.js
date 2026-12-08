@@ -14,6 +14,7 @@ const ClientApplier = require('../../src/client/applier');
 const Utility = require('../../src/util');
 const { SCHEMA_VERSION } = require('../../src/schema/version');
 const balanceHelpers = require('../../src/db/balance_helpers');
+const envConfig = require('../../src/config');
 const { withDbMixins } = require('../helpers/db_mixins.js');
 
 function createMockDb(){
@@ -38,6 +39,7 @@ function registerHooks(){
         db = createMockDb();
         util = new Utility();
         applier = new ClientApplier(db, util);
+        sinon.stub(envConfig, 'statsReadModelEnabledFromEnv').returns(false);
         sinon.stub(console, 'log');
         sinon.stub(console, 'error');
     });

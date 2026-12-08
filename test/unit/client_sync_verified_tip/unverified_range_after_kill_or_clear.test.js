@@ -13,9 +13,13 @@
 // the new fork; and clearing a halt never lets the replica follow on unverified rows.
 const assert = require('assert');
 const H = require('../../helpers/offline_replica');
+const envConfig = require('../../../src/config');
 
 describe('ClientSync: unverified ranges after a kill or a halt clear @regression', function(){
-    beforeEach(function(){ H.captureLogs(); });
+    beforeEach(function(){
+        H.captureLogs();
+        H.sinon.stub(envConfig, 'statsReadModelEnabledFromEnv').returns(false);
+    });
     afterEach(function(){ H.sinon.restore(); });
 
     async function drive(sync, origin, from, to, salt){
