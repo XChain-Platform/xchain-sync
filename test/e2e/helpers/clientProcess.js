@@ -125,13 +125,11 @@ class ClientProcess {
         await this.connectLive();
     }
 
-    // Stop all WebSocket connections and DRAIN in-flight work. ClientSync.stop()
-    // only flips flags and closes sockets; an apply or catch-up already running
-    // keeps writing to the replica DB after "stop", which corrupts the NEXT
-    // test's freshly reset databases (the same zombie-write class the server
-    // helper's poll-drain closed). Await this wherever the same DBs are reused.
+    // Stop all WebSocket connections and drain ClientSync's tracked work:
+    // _inFlightWork, _catchUpInFlight, _tailVerify, _applyLock, _wsEventChain
+    // and _startupWork. Await this wherever the same replica DB is reused.
     async stop() {
-        this.sync.stop();
+        await this.sync.stop();
         if (this.sync._catchUpInFlight) {
             try { await this.sync._catchUpInFlight; } catch (e) {}
         }
