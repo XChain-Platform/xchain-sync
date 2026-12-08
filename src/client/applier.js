@@ -589,8 +589,7 @@ class ClientApplier {
             if(this.shouldSeedSnapshotRoots(snapshotData, dbType))
                 await seedSnapshotRoots(this.db, this.coinTicker, this.network, snapshotData.block_height);
 
-            if(dbType === 'indexer' && statsHooksEnabled())
-                await stats.restartAll(statsDatabase(this.db));
+            await this.restartStatsAfterFullSnapshot(dbType);
 
             if((await this.db.commitTransaction()) === false)
                 throw new Error('full snapshot: no open transaction at commit; nothing was committed');
@@ -607,6 +606,23 @@ class ClientApplier {
     async resetPostSnapshotAutoIncrement(){
         for(const table of POST_SNAPSHOT_AUTO_INCREMENT_TABLES)
             await this.db.resetAutoIncrementToMax(table);
+    }
+
+    async restartStatsAfterFullSnapshot(dbType){
+        if(dbType === 'indexer' && statsHooksEnabled())
+            await stats.restartAll(statsDatabase(this.db));
+    }
+
+    async refreshStatsForIncrementalSnapshot(snapshotData){
+        if(snapshotData.since_block == null || !statsHooksEnabled()) return;
+        const range = boundedStatsRange(snapshotData);
+        const ctx = {
+            coin: this.coinTicker,
+            network: this.network,
+            asOfBlock: range.to
+        };
+        await stats.refreshRange(statsDatabase(this.db), range.from, range.to, ctx);
+        await stats.refreshFromDump(statsDatabase(this.db), snapshotData.tables, ctx);
     }
 
     /**
@@ -717,16 +733,7 @@ class ClientApplier {
                 // bootstrapped replicas must run VERIFY_STATE_COMMITMENT=false).
                 if(isStateCommitmentActive(snapshotData.block_height, this.network, this.coinTicker))
                     await seedSnapshotRoots(this.db, this.coinTicker, this.network, snapshotData.block_height);
-                if(snapshotData.since_block != null && statsHooksEnabled()){
-                    const range = boundedStatsRange(snapshotData);
-                    const ctx = {
-                        coin: this.coinTicker,
-                        network: this.network,
-                        asOfBlock: range.to
-                    };
-                    await stats.refreshRange(statsDatabase(this.db), range.from, range.to, ctx);
-                    await stats.refreshFromDump(statsDatabase(this.db), snapshotData.tables, ctx);
-                }
+                await this.refreshStatsForIncrementalSnapshot(snapshotData);
             }
             if((await this.db.commitTransaction()) === false)
                 throw new Error('incremental snapshot: no open transaction at commit; nothing was committed');

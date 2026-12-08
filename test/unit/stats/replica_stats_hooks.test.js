@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 const assert = require('assert');
+const fs = require('fs');
 const sinon = require('sinon');
 const proxyquire = require('proxyquire').noPreserveCache();
 const { SCHEMA_VERSION } = require('../../../src/schema/version');
@@ -14,15 +15,15 @@ function position(events, name){
     return found;
 }
 
-describe('replica stats write hooks', function(){
-    let previousStatsMode;
-    let events;
-    let stats;
-    let ClientApplier;
-    let ClientSync;
-    let db;
-    let applier;
+let previousStatsMode;
+let events;
+let stats;
+let ClientApplier;
+let ClientSync;
+let db;
+let applier;
 
+function useReplicaStatsHooks(){
     beforeEach(function(){
         previousStatsMode = process.env.SYNC_STATS_READ_MODEL;
         delete process.env.SYNC_STATS_READ_MODEL;
@@ -68,27 +69,31 @@ describe('replica stats write hooks', function(){
         else process.env.SYNC_STATS_READ_MODEL = previousStatsMode;
         sinon.restore();
     });
+}
 
-    function prepareSnapshotApplier(){
-        sinon.stub(applier, 'changedMerkleEpochRanges').resolves([]);
-        sinon.stub(applier, 'insertSnapshotTables').callsFake(async () => events.push('insert'));
-        sinon.stub(applier, 'maybeRederiveEscrow').resolves();
-    }
+function prepareSnapshotApplier(){
+    sinon.stub(applier, 'changedMerkleEpochRanges').resolves([]);
+    sinon.stub(applier, 'insertSnapshotTables').callsFake(async () => events.push('insert'));
+    sinon.stub(applier, 'maybeRederiveEscrow').resolves();
+}
 
-    function repairSync(table, rows){
-        const sync = Object.create(ClientSync.prototype);
-        Object.assign(sync, {
-            db,
-            dbType: 'indexer',
-            applier: { insertRows: sinon.stub().callsFake(async () => events.push('insert')) },
-            lastAppliedBlock: 20,
-            _halted: false,
-            _reorgGeneration: 4,
-            withApplyLock: async fn => fn(),
-            liveVerifyPendingAtOrBelow: () => false
-        });
-        return sync.replaceReplicaStreamTable(table, rows, 20, 4);
-    }
+function repairSync(table, rows){
+    const sync = Object.create(ClientSync.prototype);
+    Object.assign(sync, {
+        db,
+        dbType: 'indexer',
+        applier: { insertRows: sinon.stub().callsFake(async () => events.push('insert')) },
+        lastAppliedBlock: 20,
+        _halted: false,
+        _reorgGeneration: 4,
+        withApplyLock: async fn => fn(),
+        liveVerifyPendingAtOrBelow: () => false
+    });
+    return sync.replaceReplicaStreamTable(table, rows, 20, 4);
+}
+
+describe('replica stats live block hooks', function(){
+    useReplicaStatsHooks();
 
     it('refreshes a live block after commitment work and before commit', async function(){
         sinon.stub(applier, 'updateBlockStateCommitment').callsFake(async () => events.push('commitment'));
@@ -111,6 +116,10 @@ describe('replica stats write hooks', function(){
         assert.strictEqual(stats.refreshForBlock.firstCall.args[0], db);
         assert.strictEqual(db.commitTransaction.calledOnce, true);
     });
+});
+
+describe('replica stats catch-up hooks', function(){
+    useReplicaStatsHooks();
 
     it('refreshes a catch-up range without recounting the re-delivered tip or restarting', async function(){
         prepareSnapshotApplier();
@@ -155,6 +164,10 @@ describe('replica stats write hooks', function(){
         assert.strictEqual(stats.refreshFromDump.called, false);
         assert.strictEqual(db.commitTransaction.calledOnce, true);
     });
+});
+
+describe('replica stats range validation', function(){
+    useReplicaStatsHooks();
 
     it('falls back to since_block when an incremental fixture omits block_height', async function(){
         prepareSnapshotApplier();
@@ -186,6 +199,10 @@ describe('replica stats write hooks', function(){
         assert.strictEqual(db.rollbackTransaction.callCount, 3);
         assert.strictEqual(db.commitTransaction.called, false);
     });
+});
+
+describe('replica stats snapshot replacement hooks', function(){
+    useReplicaStatsHooks();
 
     it('passes full-dump market inputs to the range refresh inside the transaction', async function(){
         prepareSnapshotApplier();
@@ -230,6 +247,10 @@ describe('replica stats write hooks', function(){
         assert.ok(position(events, 'stats:restart-table') < position(events, 'commit'));
         assert.deepStrictEqual(stats.restartFamiliesReading.firstCall.args, [db, 'markets']);
     });
+});
+
+describe('replica stats switch', function(){
+    useReplicaStatsHooks();
 
     it('skips every replica hook when SYNC_STATS_READ_MODEL is off', async function(){
         process.env.SYNC_STATS_READ_MODEL = 'off';
@@ -263,5 +284,11 @@ describe('replica stats write hooks', function(){
 
     it('documents the read model as enabled by default in client config', function(){
         assert.strictEqual(require('../../../src/config').getConfig().SYNC_STATS_READ_MODEL, true);
+    });
+
+    it('keeps the rollback stats switch behind the config accessor', function(){
+        const source = fs.readFileSync(require.resolve('../../../src/client/rollback'), 'utf8');
+        assert.strictEqual(source.includes('SYNC_STATS_READ_MODEL'), false);
+        assert.strictEqual(source.includes('statsReadModelEnabledFromEnv()'), true);
     });
 });

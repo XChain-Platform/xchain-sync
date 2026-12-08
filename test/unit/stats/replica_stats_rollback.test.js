@@ -201,14 +201,18 @@ describe('replica stats rollback switch', function(){
 
     it('takes the switch from the config reader, where only off disables it', async function(){
         const { events, db, stats } = harness;
+        const realConfig = require('../../../src/config');
         for(const [value, enabled] of [[undefined, true], ['', true], ['on', true], ['off', false]]){
-            const envValueByName = sinon.stub().returns(value);
+            if(value === undefined) delete process.env.SYNC_STATS_READ_MODEL;
+            else process.env.SYNC_STATS_READ_MODEL = value;
+            const statsReadModelEnabledFromEnv = sinon.spy(realConfig.statsReadModelEnabledFromEnv);
             stats.collectRange.resetHistory();
             stats.applyRollback.resetHistory();
 
-            await harness.rollback(loadClientRollback(events, stats, { '../config': { envValueByName } }));
+            await harness.rollback(loadClientRollback(events, stats, { '../config': { statsReadModelEnabledFromEnv } }));
 
-            assert.ok(envValueByName.calledWith('SYNC_STATS_READ_MODEL'));
+            assert.strictEqual(statsReadModelEnabledFromEnv.calledOnce, true);
+            assert.strictEqual(statsReadModelEnabledFromEnv.firstCall.returnValue, enabled);
             assert.strictEqual(stats.collectRange.called, enabled);
             assert.strictEqual(stats.applyRollback.called, enabled);
         }
