@@ -211,6 +211,7 @@ fi
 # --- job: drift-guards -------------------------------------------------------
 # Run FROM the parent so sync-coins.sh sees the canonical + vendored pair the
 # way the workflow lays them out (hub checkout beside this repo's checkout).
+run_tier "bin test suites" npm run ci:bin
 sync_coins_check() { (cd "$SIB" && "xchain-hub/bin/sync-coins.sh" --check --only "$(basename "$SELF")"); }
 run_tier "drift-guards: coin-registry byte-identity" sync_coins_check
 run_tier "drift-guards: coin consensus-pin conformance" node -e '
