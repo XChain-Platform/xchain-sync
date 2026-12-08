@@ -80,6 +80,7 @@ describe('stats table names stay outside consensus code', function(){
     it('keeps concrete stats table names confined to their model, DDL, and lifecycle declarations', function(){
         const src = path.join(ROOT, 'src');
         const allowed = [
+            'src/db/stats/',
             'src/stats/',
             'src/table_lifecycle/'
         ];

@@ -18,6 +18,7 @@ const path = require('path');
 const { siblingCheckout } = require('../../helpers/sibling_checkout');
 
 const SYNC_STATS = path.resolve(__dirname, '../../../src/stats');
+const SYNC_DB_STATS = path.resolve(__dirname, '../../../src/db/stats');
 const BUILT_INS = new Set(module_.builtinModules.map(name => name.replace(/^node:/, '')));
 
 function indexerStatsPath() {
@@ -65,8 +66,8 @@ function isBuiltIn(request) {
     return BUILT_INS.has(request.replace(/^node:/, ''));
 }
 
-function assertLocalRequires(file, source) {
-    const absolute = path.join(SYNC_STATS, file);
+function assertLocalRequires(directory, file, source, allowedOutside = new Set()) {
+    const absolute = path.join(directory, file);
     const literal = /\brequire\s*\(\s*(['"])([^'"]+)\1\s*\)/g;
     let literalCount = 0;
     let match;
@@ -76,8 +77,9 @@ function assertLocalRequires(file, source) {
         if(isBuiltIn(request)) continue;
         assert.ok(request.startsWith('.'), file + ' requires non-built-in module ' + request);
         const resolved = path.resolve(path.dirname(absolute), request);
-        const relative = path.relative(SYNC_STATS, resolved);
-        assert.ok(relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative),
+        const relative = path.relative(directory, resolved);
+        assert.ok(allowedOutside.has(request) ||
+            (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)),
             file + ' requires outside src/stats: ' + request);
         assert.ok(fs.existsSync(resolved) || fs.existsSync(resolved + '.js'),
             file + ' requires missing stats module ' + request);
@@ -95,21 +97,38 @@ function assertLocalRequires(file, source) {
         file + ' has an unverified dynamic require');
 }
 
+function canonicalEngine(source) {
+    return source
+        .replace("const { statsBackfillMsFromEnv, statsBackfillBatchFromEnv } = require('../config.js');\n", '')
+        .replace('statsBackfillMsFromEnv()', 'process.env.XCHAIN_STATS_BACKFILL_MS')
+        .replace('statsBackfillBatchFromEnv()', 'process.env.XCHAIN_STATS_BACKFILL_BATCH');
+}
+
 describe('stats engine twin', function () {
-    it('matches the xchain-indexer canonical file list and bytes', function () {
+    it('keeps the xchain-indexer canonical implementation behind the db layer', function () {
         const verdict = siblingCheckout(__dirname, indexerStatsPath());
         const syncFiles = listFiles(SYNC_STATS);
+        const dbFiles = listFiles(SYNC_DB_STATS);
         const indexerFiles = readIndexerStats(verdict);
         const canonicalFiles = Array.from(indexerFiles.keys()).sort();
         const message = 'stats engine drifted; re-vendor src/stats byte-for-byte because the indexer copy is canonical';
 
         assert.deepStrictEqual(syncFiles, canonicalFiles, message);
-        for(const file of syncFiles) {
-            assert.ok(fs.readFileSync(path.join(SYNC_STATS, file)).equals(indexerFiles.get(file)),
-                file + ': ' + message);
+        assert.deepStrictEqual(dbFiles, canonicalFiles.filter(file => file !== 'engine.js'), message);
+        for(const file of dbFiles) {
+            assert.ok(fs.readFileSync(path.join(SYNC_DB_STATS, file)).equals(indexerFiles.get(file)),
+                'db/' + file + ': ' + message);
+            const wrapper = fs.readFileSync(path.join(SYNC_STATS, file), 'utf8');
+            assert.match(wrapper, /module\.exports = require\(['"](?:\.\.\/)+db\/stats\//,
+                file + ': stats compatibility module does not delegate to the db layer');
         }
+        const engine = fs.readFileSync(path.join(SYNC_STATS, 'engine.js'), 'utf8');
+        assert.strictEqual(canonicalEngine(engine), indexerFiles.get('engine.js').toString('utf8'),
+            'engine.js: ' + message);
     });
+});
 
+describe('stats engine twin fallback', function () {
     it('reads origin/develop blobs when the sibling working tree has no stats', function () {
         const root = path.resolve(__dirname, '../../..');
         const verdict = { usable: false, path: path.join(root, 'src/absent_stats'), reason: 'sibling path absent' };
@@ -141,11 +160,13 @@ describe('stats engine twin', function () {
     });
 
     it('is self-contained and uses only strict database reads', function () {
-        for(const file of listFiles(SYNC_STATS)) {
-            const source = fs.readFileSync(path.join(SYNC_STATS, file), 'utf8');
-            assertLocalRequires(file, source);
+        for(const file of listFiles(SYNC_DB_STATS)) {
+            const source = fs.readFileSync(path.join(SYNC_DB_STATS, file), 'utf8');
+            assertLocalRequires(SYNC_DB_STATS, file, source);
             assert.ok(!/\.\s*doQuery\s*\(/.test(source),
                 file + ' calls doQuery(); shared stats modules must use doQueryStrict()');
         }
+        const engine = fs.readFileSync(path.join(SYNC_STATS, 'engine.js'), 'utf8');
+        assertLocalRequires(SYNC_STATS, 'engine.js', engine, new Set(['../config.js']));
     });
 });

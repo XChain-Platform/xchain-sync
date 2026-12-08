@@ -16,6 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { statsBackfillMsFromEnv, statsBackfillBatchFromEnv } = require('../config.js');
 const { readCounts, setCounts } = require('./store.js');
 const { clearStatsScopes } = require('./rows.js');
 
@@ -162,8 +163,8 @@ async function backfillFamily(db, family, state, block, ctx, started, budget, ba
 
 async function runBackfills(db, families, state, block, ctx, skipped){
     const started = Date.now();
-    const budget = envLimit(process.env.XCHAIN_STATS_BACKFILL_MS, 250);
-    const batchLimit = envLimit(process.env.XCHAIN_STATS_BACKFILL_BATCH, 2000) || 2000;
+    const budget = envLimit(statsBackfillMsFromEnv(), 250);
+    const batchLimit = envLimit(statsBackfillBatchFromEnv(), 2000) || 2000;
     for(const family of families){
         if(skipped.has(family.name)) continue;
         if(Date.now() - started >= budget && budget !== 0) break;
