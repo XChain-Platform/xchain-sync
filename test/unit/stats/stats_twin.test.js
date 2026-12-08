@@ -11,6 +11,7 @@
 // contact legal@dankest.llc.
 
 const assert = require('assert');
+const childProcess = require('child_process');
 const fs = require('fs');
 const module_ = require('module');
 const path = require('path');
@@ -40,6 +41,24 @@ function listFiles(directory) {
 
 function readDirectory(directory) {
     return new Map(listFiles(directory).map(file => [file, fs.readFileSync(path.join(directory, file))]));
+}
+
+function runGit(args) {
+    return childProcess.execFileSync('git', args);
+}
+
+function readIndexerStats(verdict, git = runGit) {
+    if(verdict.usable) return readDirectory(verdict.path);
+
+    const indexerRoot = path.resolve(verdict.path, '../..');
+    assert.ok(fs.existsSync(indexerRoot), verdict.reason);
+    const names = git(['-C', indexerRoot, 'ls-tree', '-r', '--name-only', 'origin/develop', 'src/stats'])
+        .toString('utf8').split('\n').filter(Boolean);
+    assert.ok(names.length > 0, verdict.reason);
+    return new Map(names.map(name => [
+        path.posix.relative('src/stats', name),
+        git(['-C', indexerRoot, 'show', 'origin/develop:' + name]),
+    ]));
 }
 
 function isBuiltIn(request) {
@@ -79,9 +98,8 @@ function assertLocalRequires(file, source) {
 describe('stats engine twin', function () {
     it('matches the xchain-indexer canonical file list and bytes', function () {
         const verdict = siblingCheckout(__dirname, indexerStatsPath());
-        assert.ok(verdict.usable, verdict.reason);
         const syncFiles = listFiles(SYNC_STATS);
-        const indexerFiles = readDirectory(verdict.path);
+        const indexerFiles = readIndexerStats(verdict);
         const canonicalFiles = Array.from(indexerFiles.keys()).sort();
         const message = 'stats engine drifted; re-vendor src/stats byte-for-byte because the indexer copy is canonical';
 
@@ -90,6 +108,36 @@ describe('stats engine twin', function () {
             assert.ok(fs.readFileSync(path.join(SYNC_STATS, file)).equals(indexerFiles.get(file)),
                 file + ': ' + message);
         }
+    });
+
+    it('reads origin/develop blobs when the sibling working tree has no stats', function () {
+        const root = path.resolve(__dirname, '../../..');
+        const verdict = { usable: false, path: path.join(root, 'src/absent_stats'), reason: 'sibling path absent' };
+        const calls = [];
+        const files = readIndexerStats(verdict, args => {
+            calls.push(args);
+            if(args[2] === 'ls-tree') return Buffer.from('src/stats/engine.js\nsrc/stats/families/token.js\n');
+            return Buffer.from(args[3]);
+        });
+
+        assert.deepStrictEqual(calls, [
+            ['-C', root, 'ls-tree', '-r', '--name-only', 'origin/develop', 'src/stats'],
+            ['-C', root, 'show', 'origin/develop:src/stats/engine.js'],
+            ['-C', root, 'show', 'origin/develop:src/stats/families/token.js'],
+        ]);
+        assert.deepStrictEqual(Array.from(files), [
+            ['engine.js', Buffer.from('origin/develop:src/stats/engine.js')],
+            ['families/token.js', Buffer.from('origin/develop:src/stats/families/token.js')],
+        ]);
+    });
+
+    it('refuses when neither the working tree nor origin/develop resolves', function () {
+        const root = path.resolve(__dirname, '../../..');
+        const verdict = { usable: false, path: path.join(root, 'src/absent_stats'), reason: 'sibling path absent' };
+        assert.throws(() => readIndexerStats(verdict, () => Buffer.alloc(0)), /sibling path absent/);
+
+        const missing = { ...verdict, path: path.join(root, 'absent_checkout/src/stats') };
+        assert.throws(() => readIndexerStats(missing, () => assert.fail('git must not run')), /sibling path absent/);
     });
 
     it('is self-contained and uses only strict database reads', function () {
