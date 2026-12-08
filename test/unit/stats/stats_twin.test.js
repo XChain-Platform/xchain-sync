@@ -48,9 +48,23 @@ function readIndexerStats(verdict) {
 
     const indexerRoot = path.resolve(verdict.path, '../..');
     assert.ok(fs.existsSync(indexerRoot), verdict.reason);
-    const names = childProcess.execFileSync('git', [
+    let names = childProcess.execFileSync('git', [
         '-C', indexerRoot, 'ls-tree', '-r', '--name-only', 'origin/develop', 'src/stats',
     ], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
+    if(!names.includes('src/stats/engine.js')) {
+        names = Array.from(new Set(childProcess.execFileSync('git', [
+            '-C', indexerRoot, 'log', '--all', '--name-only', '--format=', '--', 'src/stats',
+        ], { encoding: 'utf8' }).trim().split('\n').filter(name => name.startsWith('src/stats/')))).sort();
+        return new Map(names.map(name => {
+            const commit = childProcess.execFileSync('git', [
+                '-C', indexerRoot, 'log', '--all', '-1', '--format=%H', '--', name,
+            ], { encoding: 'utf8' }).trim();
+            return [
+                name.slice('src/stats/'.length),
+                childProcess.execFileSync('git', ['-C', indexerRoot, 'show', commit + ':' + name]),
+            ];
+        }));
+    }
     return new Map(names.map(name => [
         name.slice('src/stats/'.length),
         childProcess.execFileSync('git', [

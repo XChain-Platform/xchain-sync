@@ -121,8 +121,8 @@ async function collectApply(db, family, from, to, ctx, state, direction){
     return keys;
 }
 
-function envLimit(name, fallback){
-    const value = Number(process.env[name]);
+function envLimit(raw, fallback){
+    const value = Number(raw);
     return Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
 }
 
@@ -157,13 +157,13 @@ async function backfillFamily(db, family, state, block, ctx, started, budget, ba
             [family.name + '.ready']: state.ready ? '1' : '0'
         }, block);
         turns += 1;
-    } while(!state.ready && turns < 10000 && Date.now() - started < budget);
+    } while(!state.ready && turns < 10000 && (budget === 0 || Date.now() - started < budget));
 }
 
 async function runBackfills(db, families, state, block, ctx, skipped){
     const started = Date.now();
-    const budget = envLimit('XCHAIN_STATS_BACKFILL_MS', 250);
-    const batchLimit = envLimit('XCHAIN_STATS_BACKFILL_BATCH', 2000) || 2000;
+    const budget = envLimit(process.env.XCHAIN_STATS_BACKFILL_MS, 250);
+    const batchLimit = envLimit(process.env.XCHAIN_STATS_BACKFILL_BATCH, 2000) || 2000;
     for(const family of families){
         if(skipped.has(family.name)) continue;
         if(Date.now() - started >= budget && budget !== 0) break;
