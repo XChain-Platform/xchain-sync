@@ -17,61 +17,70 @@ function callIndex(events, name){
     return index;
 }
 
-describe('replica stats rollback', function(){
+function recording(events, name, result){
+    return sinon.stub().callsFake(async () => {
+        events.push(name);
+        return result;
+    });
+}
+
+function recordingQuery(events, prefix){
+    return sinon.stub().callsFake(async query => {
+        events.push(prefix + String(query));
+        return [];
+    });
+}
+
+function stubDb(events){
+    return {
+        dbType: 'indexer',
+        doQuery: recordingQuery(events, 'query:'),
+        doQueryStrict: recordingQuery(events, 'strict-query:'),
+        getFirstActionIndex: recording(events, 'first-action', null),
+        getLastBlock: recording(events, 'stored-tip', 120),
+        getStatusId: sinon.stub().resolves(null),
+        beginTransaction: recording(events, 'begin'),
+        commitTransaction: recording(events, 'commit'),
+        rollbackTransaction: recording(events, 'rollback')
+    };
+}
+
+function stubStats(events){
+    return {
+        collectRange: sinon.stub().callsFake(async () => {
+            events.push('stats-collect');
+            return { token: ['TKN'] };
+        }),
+        applyRollback: recording(events, 'stats-apply')
+    };
+}
+
+function loadClientRollback(events, stats, extraStubs){
+    const balanceHelpers = Object.assign({}, realBalanceHelpers, {
+        rebuildBalances: recording(events, 'balances-rebuild'),
+        recomputeTokenSupplies: recording(events, 'supply-recompute')
+    });
+    const tokenRefold = Object.assign({}, realTokenRefold, {
+        refoldTokenRows: sinon.stub().resolves({ skipped: [] })
+    });
+    return proxyquire('../../../src/client/rollback', Object.assign({
+        '../stats/engine.js': stats,
+        '../db/balance_helpers': balanceHelpers,
+        '../db/token_refold': tokenRefold
+    }, extraStubs));
+}
+
+function useRollbackHarness(){
+    const harness = {};
     let previousStatsMode;
-    let events;
-    let db;
-    let stats;
-    let ClientRollback;
 
     beforeEach(function(){
         previousStatsMode = process.env.SYNC_STATS_READ_MODEL;
         delete process.env.SYNC_STATS_READ_MODEL;
-        events = [];
-
-        db = {
-            dbType: 'indexer',
-            doQuery: sinon.stub().callsFake(async query => {
-                events.push('query:' + String(query));
-                return [];
-            }),
-            doQueryStrict: sinon.stub().callsFake(async query => {
-                events.push('strict-query:' + String(query));
-                return [];
-            }),
-            getFirstActionIndex: sinon.stub().callsFake(async () => {
-                events.push('first-action');
-                return null;
-            }),
-            getLastBlock: sinon.stub().callsFake(async () => {
-                events.push('stored-tip');
-                return 120;
-            }),
-            getStatusId: sinon.stub().resolves(null),
-            beginTransaction: sinon.stub().callsFake(async () => events.push('begin')),
-            commitTransaction: sinon.stub().callsFake(async () => events.push('commit')),
-            rollbackTransaction: sinon.stub().callsFake(async () => events.push('rollback'))
-        };
-
-        stats = {
-            collectRange: sinon.stub().callsFake(async () => {
-                events.push('stats-collect');
-                return { token: ['TKN'] };
-            }),
-            applyRollback: sinon.stub().callsFake(async () => events.push('stats-apply'))
-        };
-        const balanceHelpers = Object.assign({}, realBalanceHelpers, {
-            rebuildBalances: sinon.stub().callsFake(async () => events.push('balances-rebuild')),
-            recomputeTokenSupplies: sinon.stub().callsFake(async () => events.push('supply-recompute'))
-        });
-        const tokenRefold = Object.assign({}, realTokenRefold, {
-            refoldTokenRows: sinon.stub().resolves({ skipped: [] })
-        });
-        ClientRollback = proxyquire('../../../src/client/rollback', {
-            '../stats/engine.js': stats,
-            '../db/balance_helpers': balanceHelpers,
-            '../db/token_refold': tokenRefold
-        });
+        harness.events = [];
+        harness.db = stubDb(harness.events);
+        harness.stats = stubStats(harness.events);
+        harness.ClientRollback = loadClientRollback(harness.events, harness.stats);
         sinon.stub(console, 'log');
         sinon.stub(console, 'warn');
         sinon.stub(console, 'error');
@@ -83,12 +92,17 @@ describe('replica stats rollback', function(){
         sinon.restore();
     });
 
-    function rollback(){
-        return new ClientRollback(db, new Utility(), 'bitcoin', 'regtest').rollback(100);
-    }
+    harness.rollback = (ClientRollback = harness.ClientRollback) =>
+        new ClientRollback(harness.db, new Utility(), 'bitcoin', 'regtest').rollback(100);
+    return harness;
+}
+
+describe('replica stats rollback', function(){
+    const harness = useRollbackHarness();
 
     it('collects before the transaction and applies after supply recompute before commit', async function(){
-        await rollback();
+        const { events, db, stats } = harness;
+        await harness.rollback();
 
         assert.ok(callIndex(events, 'stored-tip') < callIndex(events, 'stats-collect'));
         assert.ok(callIndex(events, 'stats-collect') < callIndex(events, 'begin'));
@@ -100,8 +114,13 @@ describe('replica stats rollback', function(){
         assert.deepStrictEqual(stats.applyRollback.firstCall.args,
             [db, { token: ['TKN'] }, 99, { coin: 'BTC', network: 'regtest' }]);
     });
+});
+
+describe('replica stats rollback errors', function(){
+    const harness = useRollbackHarness();
 
     it('commits when a stats family error is contained by the stats engine', async function(){
+        const { events, db, stats } = harness;
         const family = {
             name: 'token',
             scopes: ['token'],
@@ -115,7 +134,7 @@ describe('replica stats rollback', function(){
             realStats.applyRollback(database, collected, toBlock,
                 Object.assign({}, ctx, { families: [family] })));
 
-        await rollback();
+        await harness.rollback();
 
         const countsReset = 'strict-query:DELETE FROM stats_counts WHERE scope IN (?)';
         const membersReset = 'strict-query:DELETE FROM stats_members WHERE scope IN (?)';
@@ -135,23 +154,29 @@ describe('replica stats rollback', function(){
     });
 
     it('rolls back when the stats engine rethrows a deadlock', async function(){
+        const { events, db, stats } = harness;
         const error = Object.assign(new Error('deadlock found'), { errno: 1213 });
         stats.applyRollback.callsFake(async () => {
             events.push('stats-deadlock');
             throw error;
         });
 
-        await assert.rejects(() => rollback(), err => err === error);
+        await assert.rejects(() => harness.rollback(), err => err === error);
 
         assert.ok(callIndex(events, 'stats-deadlock') < callIndex(events, 'rollback'));
         assert.strictEqual(db.commitTransaction.called, false);
         assert.strictEqual(db.rollbackTransaction.calledOnce, true);
     });
+});
+
+describe('replica stats rollback switch', function(){
+    const harness = useRollbackHarness();
 
     it('does not read or write stats when the read model is off', async function(){
+        const { events, db, stats } = harness;
         process.env.SYNC_STATS_READ_MODEL = 'off';
 
-        await rollback();
+        await harness.rollback();
 
         assert.strictEqual(db.getLastBlock.called, false);
         assert.strictEqual(stats.collectRange.called, false);
@@ -161,13 +186,30 @@ describe('replica stats rollback', function(){
     });
 
     it('preserves rollback behavior for legacy db stubs without a tip reader', async function(){
+        const { events, db, stats } = harness;
         delete db.getLastBlock;
 
-        await rollback();
+        await harness.rollback();
 
         assert.strictEqual(stats.collectRange.called, false);
         assert.strictEqual(stats.applyRollback.called, false);
         assert.deepStrictEqual(events.filter(event => /stats_/i.test(event)), []);
         assert.strictEqual(db.commitTransaction.calledOnce, true);
+    });
+
+    it('takes the switch from the config reader, where only off disables it', async function(){
+        const { events, db, stats } = harness;
+        for(const [value, enabled] of [[undefined, true], ['', true], ['on', true], ['off', false]]){
+            const envValueByName = sinon.stub().returns(value);
+            stats.collectRange.resetHistory();
+            stats.applyRollback.resetHistory();
+
+            await harness.rollback(loadClientRollback(events, stats, { '../config': { envValueByName } }));
+
+            assert.ok(envValueByName.calledWith('SYNC_STATS_READ_MODEL'));
+            assert.strictEqual(stats.collectRange.called, enabled);
+            assert.strictEqual(stats.applyRollback.called, enabled);
+        }
+        assert.strictEqual(db.commitTransaction.callCount, 4);
     });
 });

@@ -28,6 +28,7 @@
 const balanceHelpers = require('../db/balance_helpers');
 const tokenRefold    = require('../db/token_refold');
 const stats          = require('../stats/engine.js');
+const envConfig      = require('../config');
 const lifecycle      = require('../table_lifecycle');
 const replicatedTables = require('../schema/replicated_tables');
 const { activationDelayBlocks, gasTickSymbol, coinTicker } = require('../consensus-constants');
@@ -305,7 +306,7 @@ class ClientRollback {
         // carries the same note (xchain-indexer/src/rollback/read_phase.js).
         let firstActionIndex = await this.db.getFirstActionIndex(block_index, null, { rethrow: true });
 
-        const statsEnabled = process.env.SYNC_STATS_READ_MODEL !== 'off' &&
+        const statsEnabled = envConfig.envValueByName('SYNC_STATS_READ_MODEL') !== 'off' &&
             this.db && typeof this.db.getLastBlock === 'function';
         const statsCtx = { coin: this.coin, network: this.network };
         let collectedStats = null;
