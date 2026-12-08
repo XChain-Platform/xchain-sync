@@ -85,14 +85,19 @@ async function reorgWhileDisconnected(){
     // THE PROPERTY: never silently diverged. Either the client halted,
     // or the replica is byte-identical to the post-reorg source.
     if (!client.sync.isHalted()) {
+        // Settle the source log too (a catch-up snapshot fills sync_meta above its recorded tip).
+        await server.pollUntil(29);
         await assertReplicaByteIdentical(sourceDb, replicaDb);
     } else {
         // Halted: the halt must be durable, and remediation must work.
         let halt = await replicaDb.getActiveHalt('indexer');
         assert.ok(halt, 'an in-memory halt must also be recorded durably in sync_halt');
     }
+    await remediateByReseed();
+}
 
-    // Remediation (what production did): stop, wipe, re-bootstrap.
+// Remediate the way production did: stop, wipe, re-bootstrap, then demand parity.
+async function remediateByReseed(){
     await client.stop();
     await testDb.truncateAll(replicaDb);
     await replicaDb.clearHalt('indexer');
