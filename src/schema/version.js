@@ -351,50 +351,7 @@
  *       `state_tree_nodes`. It changes neither replicated columns nor payload
  *       shape, so an older follower can still store every streamed row. Indexer
  *       stays at 24 and decoder stays at 5.
- *  25 - (indexer only) four nullable columns added to the stream:block `blocks` table by the
- *       2026-12-03-attest-mirror-lap-position migration: attest_mirror_lap_start,
- *       attest_mirror_lap_rows, attest_mirror_lap_after_block and attest_mirror_lap_after_action.
- *       They hold the resumable position of the ATTEST mirror lap scan, which the source writes onto
- *       the row of the block that produced it from ATTEST_MIRROR_LAP_SCAN_ACTIVATION on, so a reorg
- *       that deletes the row rewinds the scan with it. No follower reads them, but sync has no local-only
- *       column class: the source streams `blocks` with SELECT * and ClientApplier names the row's own keys,
- *       so the four keys ride every blocks row from the moment the source migrates, NULL below the activation.
- *       A v24 follower has no column for them and fails the block with an unknown-column error until a schema
- *       refresh adds them from the source DDL. They stay in the blocks content-parity window, so a replica that
- *       dropped them reads as divergent. Nothing enters a block-hash preimage: `blocks` carries the hash ids and
- *       is in no hash class. The migration is mode=auto. The same frontier date carries the non-unique secondary
- *       index from 2026-12-03-deploy-chunk-bounded-read-index on `deploy_chunks`, recorded index-only. Decoder
- *       is unaffected and stays at 5.
- *
- *  26 - (indexer only) archive anchor rows now carry nullable `body_sha256`, the SHA-256 of the
- *       decompressed archive body JSON, added by the 2026-12-06-anchor-actions-body-sha256 migration.
- *       A v25 follower has no column to store the digest and drops the value that archive wrapper
- *       verification needs. The migration is mode=auto, ships with the next fleet release, and leaves decoder at 5.
- *
- * MIGRATION_FRONTIER is the machine-readable half of that accounting: `through`
- * is the newest migration DATE whose replicated DDL is folded into the version
- * above. `before` names the earlier files with replicated DDL so a newly added
- * back-dated migration cannot hide behind the cursor, and `accounted` names the
- * migration files bearing exactly the frontier date (dates are not unique, so
- * the tail has to be enumerated too). `hashes` pins the reviewed content of each
- * accounted file. `indexOnly` identifies the accounted files that did not receive
- * a version bump, so the gate also verifies their replicated DDL remains
- * non-unique secondary-index changes only. `indexDrops` records reviewed drop
- * evidence that is valid only while the same file's content hash remains pinned.
- * test/unit/schema_version_gate.test.js reads both, walks the sibling migration
- * ledgers, and fails when an unrecorded migration carries DDL against a
- * wire-replicated table of that dbType while the frontier stands still. Pure-DML
- * backfills do not change what a follower can store and are not flagged. Per the
- * operator ruling of 2026-09-09,
- * payload-affecting DDL requires a bump carried by the next fleet release because
- * the version decides what peers ACCEPT. A reviewed non-unique secondary-index-only
- * migration can advance the frontier without a bump when an accounting comment names
- * the migration and records that it changes neither replicated columns nor payload shape.
  *
  ********************************************************************/
 
-const MIGRATION_FRONTIER = require('./migration_frontier');
-
-const SCHEMA_VERSION = { indexer: 26, decoder: 5 };
-
-module.exports = { SCHEMA_VERSION, MIGRATION_FRONTIER };
+module.exports = require('./version_stats');
