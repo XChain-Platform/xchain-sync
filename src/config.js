@@ -242,6 +242,10 @@ module.exports = {
     /** Whether replica writes maintain the follower-local explorer read model. */
     statsReadModelEnabledFromEnv,
 
+    statsBackfillMsFromEnv: () => process.env.XCHAIN_STATS_BACKFILL_MS,
+
+    statsBackfillBatchFromEnv: () => process.env.XCHAIN_STATS_BACKFILL_BATCH,
+
     /**
      * One variable whose NAME the caller computes (a per-chain key such as
      * SYNC_MODE_<CHAIN> or a pinned-validator override), read when called, so a
