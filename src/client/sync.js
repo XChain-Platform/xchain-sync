@@ -1114,6 +1114,7 @@ class ClientSync {
         // startup, and its copy blocks it the same way.
         if(await this.restorePendingHalt()) return 'halted';
         if(this._stopping) return 'stopped';
+        if(await this.resumePendingRewind() === 'halted') return 'halted';
         if(this.lastAppliedBlock === null){
             // A configured truncation depth selects recent-height bootstrap.
             if(this._truncatedDepth >= 1){
@@ -5514,15 +5515,42 @@ class ClientSync {
         await this.db.deleteSyncState(this.rollbackGuardStateKey());
     }
 
-    // Operator clear: acknowledge an investigated divergence and allow resume.
-    // Never automatic: a halted validator must not self-resume onto a contested
-    // chain. Clearing does not vouch for any block: the committed blocks above the
-    // verified-tip marker (the halted block among them, when it was committed) recompute
-    // before the next catch-up pass, live block or restart advances the replica, and the
-    // stored tip's state_hash is recomputed with them. A block whose rows fail their own
-    // hashes, or a stored tip whose state_hash does not reproduce, halts again and only a
-    // re-seed moves past it. A halt of another kind (no source quorum, train activation,
-    // a checkpoint, a state-commitment divergence) is the operator's ruling to clear.
+    pendingRewindKey(){ return 'pending_rewind:' + this.dbType; }
+
+    async recordPendingRewind(blockIndex){
+        if(!this.db || typeof this.db.setSyncState !== 'function')
+            throw new Error('pending rewind durable store is unavailable');
+        const saved = await this.db.setSyncState(this.pendingRewindKey(), String(blockIndex), { rethrow: true });
+        if(saved === false) throw new Error('pending rewind record write failed');
+    }
+
+    async readPendingRewind(){
+        if(!this.db || typeof this.db.getSyncState !== 'function') return null;
+        const raw = await this.db.getSyncState(this.pendingRewindKey(), { rethrow: true });
+        if(raw === null || raw === undefined) return null;
+        const blockIndex = Number(raw);
+        if(!Number.isSafeInteger(blockIndex) || blockIndex < 0)
+            throw new Error('pending rewind record is invalid: ' + String(raw));
+        return blockIndex;
+    }
+
+    async clearPendingRewind(){
+        if(!this.db || typeof this.db.deleteSyncState !== 'function') return false;
+        return await this.db.deleteSyncState(this.pendingRewindKey()) !== false;
+    }
+
+    async resumePendingRewind(){
+        const blockIndex = await this.readPendingRewind();
+        if(blockIndex === null) return 'ok';
+        getLogger().warn('Recovering the pending reorg rewind to block ' + blockIndex + ' for ' +
+            this.replicaLabel() + ' before startup catch-up');
+        await this.resetRollbackGuardState();
+        await this.rewindRefusedReorgAfterClear(blockIndex);
+        return this.isHalted() ? 'halted' : 'ok';
+    }
+
+    // Persist an owed max-depth rewind before clearing its halt, then remove the marker
+    // only after the rewind and its post-rewind tip read succeed.
     async clearHalt(){
         const wasDurable = this._haltDurable;
         // A halt write still being retried belongs to the halt being cleared.
@@ -5550,9 +5578,13 @@ class ClientSync {
                 '/' + this.dbType + '; the saved row was deleted');
             return invalid;
         }
-        // Fail closed when the durable clear does not land: sync_halt still holds the halt and the
-        // next start would halt on it, so keep it in force, keep its copy and resume an owed write.
-        try { await this.db.clearHalt(this.dbType); } catch(e){
+        const was = this.getHaltInfo();
+        // Fail closed when either durable write does not land: keep the halt and its copy in force.
+        try {
+            if(was && was.reason === 'max-rollback-depth-exceeded')
+                await this.recordPendingRewind(was.blockIndex);
+            await this.db.clearHalt(this.dbType);
+        } catch(e){
             this._haltDurable = wasDurable;
             if(wasDurable === false && this._halted) this.scheduleHaltPersistRetry(this._halted, 5000);
             getLogger().error(util.format('clearHalt persistence failed; the halt stays in force:', e));
@@ -5561,7 +5593,6 @@ class ClientSync {
         }
         await this.dropPendingHaltCopy();
         await this.dropSnapshotPendingForClear(this._halted);
-        const was = this._halted;
         if(was && was.reason === 'max-rollback-depth-exceeded')
             await this.resetRollbackGuardState();
         this._halted = null;
@@ -5572,20 +5603,35 @@ class ClientSync {
         return was;
     }
 
-    // A max-depth halt refused a source-reported reorg and left the orphaned blocks
-    // committed. Clearing it accepts that reorg, so the refused rewind runs now, under
-    // the reset guard and the configured depth. Without it the replica resumes on the
-    // orphaned tip: those blocks re-verify against their own stored hashes, and the
-    // catch-up window from the source's chain is stitched onto the fork (or collides on
-    // the fork's rows forever) while the replica reports healthy. A rewind the depth
-    // limit still refuses halts again with the same reason.
+    // Keep the durable marker through the rewind and post-rewind tip read; preserve any
+    // halt the rewind installs, including a renewed max-depth refusal.
     async rewindRefusedReorgAfterClear(blockIndex){
         if(!Number.isSafeInteger(blockIndex) || blockIndex < 0) return;
         getLogger().warn('Re-running the reorg to block ' + blockIndex + ' that the cleared ' +
             'max-rollback-depth-exceeded halt refused for ' + this.replicaLabel());
-        try { await this.handleReorg({ block_index: blockIndex }); } catch(e){
+        try {
+            await this.handleReorg({ block_index: blockIndex });
+        } catch(e){
             getLogger().error(util.format('Rewind after the max-rollback-depth-exceeded clear failed:', e));
+            if(!this.isHalted()) await this.haltForReorgRollbackFailure({ block_index: blockIndex }, e);
+            return;
         }
+        if(this.isHalted()) return;
+        let tip;
+        try {
+            tip = await this.db.getLastBlock(null, { rethrow: true });
+        } catch(e){
+            if(!this.isHalted()) await this.haltForReorgRollbackFailure({ block_index: blockIndex }, e);
+            return;
+        }
+        if(tip !== null && Number(tip) >= blockIndex){
+            const e = new Error('pending rewind left the replica at block ' + tip);
+            if(!this.isHalted()) await this.haltForReorgRollbackFailure({ block_index: blockIndex }, e);
+            return;
+        }
+        if(!await this.clearPendingRewind())
+            getLogger().error('Could not remove the ' + this.pendingRewindKey() + ' record for ' +
+                this.replicaLabel() + '; the next start rechecks the completed rewind');
     }
 
     carryUnverifiedRoots(event){
