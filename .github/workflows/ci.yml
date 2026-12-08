@@ -91,6 +91,9 @@ jobs:
       - name: Install dependencies
         run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
+      - name: Bin test suites
+        run: npm run ci:bin
+
       # The cross-repo consensus drift guards (rollback_coverage.test.js) compare
       # this repo's rollback/SQL/byte-identical twins against the source indexer.
       # They also run in the unit tier: the shared `ci` job and the `coverage` job
