@@ -21,6 +21,7 @@
 const assert = require('assert');
 const fs     = require('fs');
 const path   = require('path');
+const proxyquire = require('proxyquire').noCallThru();
 const sinon  = require('sinon');
 
 const coins  = require('../../src/coins');
@@ -46,11 +47,12 @@ describe('sync boot consensus-pin verification', function(){
     });
 
     it('passes on the vendored bundle for every network', function(){
-        for(const net of coins.NETWORKS) coins.verifyConsensusPin(net);
+        for(const net of coins.NETWORKS)
+            assert.deepStrictEqual(coins.verifyConsensusPin(net), { ok: true, skipped: false });
     });
 
-    it('skips on the (currently null) mainnet pin', function(){
-        assert.deepStrictEqual(coins.verifyConsensusPin('mainnet'), { ok: true, skipped: true });
+    it('accepts the shipped mainnet coin files without skipping verification', function(){
+        assert.deepStrictEqual(coins.verifyConsensusPin('mainnet'), { ok: true, skipped: false });
     });
 
     it('halts startApi fail-closed on a pin mismatch, before any express app', async function(){
@@ -71,4 +73,17 @@ describe('sync boot consensus-pin verification', function(){
         assert.strictEqual(stub.callCount, 1, 'the first network must throw before any further work');
         assert.strictEqual(stub.firstCall.args[0], coins.NETWORKS[0]);
     });
+
+    for(const tick of coins.ALLOWED_COINS){
+        it(`refuses a tampered ${tick} mainnet consensus subset`, function(){
+            const bundled = require(`../../src/coins/${tick}.js`);
+            const tampered = JSON.parse(JSON.stringify(bundled));
+            tampered.networks.mainnet.firstBlock += 1;
+            const bootCoins = proxyquire('../../src/coins', {
+                [`./${tick}.js`]: tampered,
+            });
+            assert.throws(() => bootCoins.verifyConsensusPin('mainnet'),
+                new RegExp(`CONSENSUS CONFIG PIN MISMATCH for ${tick}/mainnet`));
+        });
+    }
 });
