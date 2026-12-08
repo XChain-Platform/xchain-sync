@@ -51,6 +51,14 @@ const SQL_DIRS = [
 ];
 const SIBLING_REQUIRED = process.env.XCHAIN_REQUIRE_SIBLINGS === '1';
 
+function generatedColumnNames(body){
+    // A comma ends a column declaration only when it is outside parentheses.
+    // Parenthesized type arguments such as DECIMAL(65,18) must stay inside the
+    // declaration while the scan looks ahead to GENERATED ALWAYS AS.
+    const declaration = /^[ \t]*`?(\w+)`?(?:[^,()]|\([^()]*\))*?GENERATED\s+ALWAYS\s+AS/gim;
+    return [...body.matchAll(declaration)].map(m => m[1]);
+}
+
 // Every `<col> ... GENERATED ALWAYS AS (...)` in a CREATE TABLE, keyed by table.
 function deriveFromDdl(sqlDir){
     const found = {};
@@ -61,16 +69,20 @@ function deriveFromDdl(sqlDir){
         const body = text.replace(/^\s*--.*$/gm, '');
         const table = (body.match(/CREATE TABLE(?:\s+IF NOT EXISTS)?\s+`?(\w+)`?/i) || [])[1];
         if(!table) continue;
-        // [^,] deliberately spans newlines: the declaration wraps, with the column name
-        // on one line and GENERATED ALWAYS AS on the next. The comma is the boundary
-        // that stops a match from running into the following column.
-        for(const m of body.matchAll(/^[ \t]*`?(\w+)`?[^,]*?GENERATED\s+ALWAYS\s+AS/gim)){
-            (found[table] = found[table] || []).push(m[1]);
-        }
+        for(const column of generatedColumnNames(body))
+            (found[table] = found[table] || []).push(column);
     }
     for(const t of Object.keys(found)) found[t].sort();
     return found;
 }
+
+describe('generated column DDL parser @regression', function(){
+    it('parses precision and scale in a generated column type', function(){
+        const ddl = '  amount_num DECIMAL(65,18) GENERATED ALWAYS AS '
+            + '(CAST(amount AS DECIMAL(65,18))) VIRTUAL,';
+        assert.deepStrictEqual(generatedColumnNames(ddl), ['amount_num']);
+    });
+});
 
 describe('generatedColumns: the frozen map matches the indexer and decoder DDL @regression', function(){
 
@@ -126,5 +138,9 @@ describe('generatedColumns: the frozen map matches the indexer and decoder DDL @
         const first = generatedColumns('contract_state');
         assert.deepStrictEqual([...first], ['state_key_bin']);
         assert.strictEqual(generatedColumns('contract_state'), first, 'the per-table Set must be cached');
+    });
+
+    it('returns the generated numeric amount column for balances', function(){
+        assert.deepStrictEqual([...generatedColumns('balances')], ['amount_num']);
     });
 });
