@@ -185,17 +185,19 @@ describe('replica stats rollback switch', function(){
         assert.strictEqual(db.commitTransaction.calledOnce, true);
     });
 
-    it('preserves rollback behavior for legacy db stubs without a tip reader', async function(){
-        const { events, db, stats } = harness;
-        delete db.getLastBlock;
+    for(const method of ['getLastBlock', 'doQueryStrict']){
+        it('preserves rollback behavior for legacy db stubs without ' + method, async function(){
+            const { events, db, stats } = harness;
+            delete db[method];
 
-        await harness.rollback();
+            await harness.rollback();
 
-        assert.strictEqual(stats.collectRange.called, false);
-        assert.strictEqual(stats.applyRollback.called, false);
-        assert.deepStrictEqual(events.filter(event => /stats_/i.test(event)), []);
-        assert.strictEqual(db.commitTransaction.calledOnce, true);
-    });
+            assert.strictEqual(stats.collectRange.called, false);
+            assert.strictEqual(stats.applyRollback.called, false);
+            assert.deepStrictEqual(events.filter(event => /stats_/i.test(event)), []);
+            assert.strictEqual(db.commitTransaction.calledOnce, true);
+        });
+    }
 
     it('takes the switch from the config reader, where only off disables it', async function(){
         const { events, db, stats } = harness;
