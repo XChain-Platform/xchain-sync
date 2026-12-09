@@ -2615,25 +2615,89 @@ class ClientSync {
         return rows;
     }
 
-    async repairChangedSyncMeta(source, changedEpochs, tip, reorgGeneration){
-        if(this.dbType !== 'indexer' || !changedEpochs || changedEpochs.length === 0) return true;
-        let floor = this.syncMetaRepairFloor(tip);
-        let repairs = [];
-        for(let epoch of changedEpochs){
+    // Key the durable list of sync_meta ranges whose epoch root committed before their rows
+    // were replaced; a later pass cannot rediscover them from the roots.
+    syncMetaRepairPendingKey(){ return 'sync_meta_repair_pending:' + this.dbType; }
+
+    async loadSyncMetaRepairPending(){
+        if(!this.db || typeof this.db.getSyncState !== 'function') return [];
+        const raw = await this.db.getSyncState(this.syncMetaRepairPendingKey(), { rethrow: true });
+        if(raw === null || raw === undefined) return [];
+        let parsed = null;
+        try { parsed = JSON.parse(raw); } catch(e){ parsed = null; }
+        if(!Array.isArray(parsed)) throw new Error('Unreadable ' + this.syncMetaRepairPendingKey() + ' record');
+        return parsed.filter(r => r && Number.isSafeInteger(r.start_block) && Number.isSafeInteger(r.end_block) &&
+            r.start_block >= 0 && r.end_block >= r.start_block)
+            .map(r => ({ start_block: r.start_block, end_block: r.end_block }));
+    }
+
+    async saveSyncMetaRepairPending(ranges){
+        if(!this.db || typeof this.db.setSyncState !== 'function') return;
+        if(!ranges.length){
+            if(typeof this.db.deleteSyncState === 'function')
+                await this.db.deleteSyncState(this.syncMetaRepairPendingKey());
+            return;
+        }
+        if(await this.db.setSyncState(this.syncMetaRepairPendingKey(), JSON.stringify(ranges), { rethrow: true }) === false)
+            throw new Error('sync_meta repair pending record write failed');
+    }
+
+    // Stop the pass on a halt ('blocked'); defer the write but continue the pass on a strict hold.
+    syncMetaRepairGate(tip){
+        if(!this.incrementalCatchUpBlocked(tip)) return null;
+        return this._halted ? 'blocked' : true;
+    }
+
+    // Merge new epoch ranges into the durable pending list; runs under the apply lock so the
+    // write never joins, or rolls back with, an apply transaction.
+    async recordSyncMetaRepairPending(changedEpochs, floor){
+        let fresh = [];
+        for(let epoch of (changedEpochs || [])){
             let startBlock = Math.max(Number(epoch.start_block), floor);
             let endBlock = Number(epoch.end_block);
             if(!Number.isSafeInteger(startBlock) || !Number.isSafeInteger(endBlock) || endBlock < startBlock)
                 continue;
+            fresh.push({ start_block: startBlock, end_block: endBlock });
+        }
+        let stored = await this.loadSyncMetaRepairPending();
+        let pending = [];
+        for(let range of stored.concat(fresh)){
+            let startBlock = Math.max(range.start_block, floor);
+            if(range.end_block < startBlock) continue;
+            if(!pending.some(p => p.start_block === startBlock && p.end_block === range.end_block))
+                pending.push({ start_block: startBlock, end_block: range.end_block });
+        }
+        if(pending.length !== stored.length || fresh.length) await this.saveSyncMetaRepairPending(pending);
+        return pending;
+    }
+
+    async repairChangedSyncMeta(source, changedEpochs, tip, reorgGeneration){
+        if(this.dbType !== 'indexer') return true;
+        let floor = this.syncMetaRepairFloor(tip);
+        // Record new ranges before any download so a halt or stop cannot drop them.
+        let pending = await this.withApplyLock(() => this.recordSyncMetaRepairPending(changedEpochs, floor));
+        let due = pending.filter(r => r.end_block <= Number(tip));
+        if(due.length === 0) return true;
+        let gate = this.syncMetaRepairGate(tip);
+        if(gate) return gate;
+        let repairs = [];
+        for(let range of due){
             repairs.push({
-                startBlock,
-                endBlock,
-                rows: await this.downloadSyncMetaRepairRows(source, startBlock, endBlock)
+                startBlock: range.start_block,
+                endBlock: range.end_block,
+                rows: await this.downloadSyncMetaRepairRows(source, range.start_block, range.end_block)
             });
         }
         return await this.withApplyLock(async () => {
             if(reorgGeneration !== this._reorgGeneration) return false;
-            for(let repair of repairs)
+            for(let repair of repairs){
+                // Re-check per range: a halt or strict hold raised during the download wins.
+                gate = this.syncMetaRepairGate(tip);
+                if(gate) return gate;
                 await this.applier.replaceSyncMetaRange(repair.startBlock, repair.endBlock, repair.rows);
+                pending = pending.filter(p => p.start_block !== repair.startBlock || p.end_block !== repair.endBlock);
+                await this.saveSyncMetaRepairPending(pending);
+            }
             return true;
         });
     }
@@ -2642,6 +2706,8 @@ class ClientSync {
         if(!applyResult || applyResult.status !== 'applied') return false;
         let repaired = await this.repairChangedSyncMeta(
             source, applyResult.changedMerkleEpochs, tip, applyResult.reorgGeneration);
+        // Stop the pass without queuing a re-run; a blocked repair stays durably pending.
+        if(repaired === 'blocked') return true;
         if(repaired) return false;
         this._catchUpPending = true;
         this._catchUpTipMoved = true;
@@ -6455,7 +6521,12 @@ class ClientSync {
         // Stop at a checkpoint past the replica tip, since it is not recomputed here yet
         if(next.block_index > this.lastAppliedBlock)
             return { verdict: 'wait', reason: 'range checkpoint ' + next.block_index + ' is past the replica tip' };
-        // Stop at a pre-commitment checkpoint: rootless, or its roots are outside the signed bytes
+        // Classify an active but structurally rootless checkpoint before signer verification.
+        if(checkpointVerifier.commitmentMissing(next))
+            return { verdict: 'wait', reason: 'range checkpoint ' + next.block_index + ' (seq ' +
+                next.checkpoint_seq + ', snapshot_block ' + next.snapshot_block +
+                ') is ROOTLESS at or above the checkpoint-commitment flag day; source may be withholding anchorable checkpoints' };
+        // Stop at a pre-commitment checkpoint whose roots are outside the signed bytes.
         if(next.state_root == null || !checkpointVerifier.commitmentActive(next))
             return { verdict: 'wait', reason: 'pre-commitment checkpoint ' + next.block_index +
                 ' in range (roots not signed)' };
