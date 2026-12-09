@@ -8,15 +8,31 @@
 const fs = require('fs');
 const path = require('path');
 
-const SQL_DIR = process.env.XCHAIN_INDEXER_SQL_PATH;
-if(!SQL_DIR) throw new Error('XCHAIN_INDEXER_SQL_PATH is required');
-const SOURCE_ROOTS = [
+const SIBLING_SOURCE_ROOT = path.join(__dirname, '..', '..', '..', '..', '..', '..',
+    'xchain-indexer', 'src');
+const SQL_DIR = process.env.XCHAIN_INDEXER_SQL_PATH || path.join(SIBLING_SOURCE_ROOT, 'sql');
+const SOURCE_ROOTS = Array.from(new Set([
     path.join(SQL_DIR, '..'),
-    path.join(__dirname, '..', '..', '..', '..', '..', '..', 'xchain-indexer', 'src')
-];
+    SIBLING_SOURCE_ROOT
+]));
 const SOURCE_ROOT = SOURCE_ROOTS.find(root => fs.existsSync(path.join(root, 'stats', 'engine.js')));
-if(!SOURCE_ROOT) throw new Error('xchain-indexer stats engine is required');
-const sourceStats = require(path.join(SOURCE_ROOT, 'stats', 'engine.js'));
+const EQUIVALENCE_UNAVAILABLE_REASON = !fs.existsSync(SQL_DIR)
+    ? 'xchain-indexer SQL directory not found at ' + SQL_DIR
+    : (!SOURCE_ROOT ? 'xchain-indexer stats engine not found under ' + SOURCE_ROOTS.join(' or ') : null);
+const EQUIVALENCE_AVAILABLE = EQUIVALENCE_UNAVAILABLE_REASON === null;
+const REQUIRE_SIBLINGS = process.env.XCHAIN_REQUIRE_SIBLINGS === '1';
+const sourceStats = EQUIVALENCE_AVAILABLE
+    ? require(path.join(SOURCE_ROOT, 'stats', 'engine.js'))
+    : null;
+
+function requireEquivalenceVenue(context){
+    if(EQUIVALENCE_AVAILABLE) return true;
+    if(REQUIRE_SIBLINGS)
+        throw new Error('XCHAIN_REQUIRE_SIBLINGS=1 but ' + EQUIVALENCE_UNAVAILABLE_REASON);
+    context.test.title += ' (skipped: ' + EQUIVALENCE_UNAVAILABLE_REASON + ')';
+    context.skip();
+    return false;
+}
 
 const TABLE_FILES = [
     'blocks.sql', 'transactions.sql', 'actions.sql',
@@ -164,4 +180,9 @@ function addAction(venue, block, ordinal, sourceId = 1, data = 'ACCEPT'){
     return index;
 }
 
-module.exports = { SQL_DIR, SOURCE_ROOTS, SOURCE_ROOT, sourceStats, TABLE_FILES, STATS_TABLES, READY_FAMILIES, ORDER_BY, MONDAY, STATUS, toSqlite, makeVenue, seedLookups, actionIndex, addBlock, addAction };
+module.exports = {
+    SQL_DIR, SOURCE_ROOTS, SOURCE_ROOT, sourceStats,
+    EQUIVALENCE_AVAILABLE, EQUIVALENCE_UNAVAILABLE_REASON, requireEquivalenceVenue,
+    TABLE_FILES, STATS_TABLES, READY_FAMILIES, ORDER_BY, MONDAY, STATUS,
+    toSqlite, makeVenue, seedLookups, actionIndex, addBlock, addAction
+};

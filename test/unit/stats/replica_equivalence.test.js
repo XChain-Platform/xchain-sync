@@ -10,13 +10,16 @@ const fs = require('fs');
 const path = require('path');
 const { SCHEMA_VERSION } = require('../../../src/schema/version');
 const replicaStats = require('../../../src/stats/engine.js');
-const { SOURCE_ROOT, sourceStats } = require('./replica_equivalence.test/helpers/equivalence_venue');
+const {
+    SOURCE_ROOT, sourceStats, requireEquivalenceVenue
+} = require('./replica_equivalence.test/helpers/equivalence_venue');
 const { assertEquivalent, assertFixtureCoverage, assertMismatchRejected, buildLive, buildCatchUp, rollbackThroughClient } = require('./replica_equivalence.test/helpers/equivalence_builds');
 
 describe('replica stats equivalence @regression @tier1', function(){
     this.timeout(60000);
 
     it('matches source live, replica live, catch-up and rollback builds', async function(){
+        if(!requireEquivalenceVenue(this)) return;
         const source30 = await buildLive(sourceStats, false, 30);
         const replicaLive = await buildLive(replicaStats, true, 30);
         const catchUp = await buildCatchUp();
@@ -40,6 +43,7 @@ describe('replica stats equivalence @regression @tier1', function(){
     });
 
     it('uses the current indexer schema and a distinct source engine', function(){
+        if(!requireEquivalenceVenue(this)) return;
         assert.notStrictEqual(sourceStats, replicaStats);
         assert.strictEqual(path.dirname(require.resolve(path.join(SOURCE_ROOT, 'stats', 'engine.js'))),
             fs.realpathSync(path.join(SOURCE_ROOT, 'stats')));
