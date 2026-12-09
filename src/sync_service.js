@@ -31,6 +31,9 @@ const ClientApplier   = require('./client/applier');
 const ClientRollback  = require('./client/rollback');
 const HashVerifier    = require('./client/hash_verifier');
 const { assertTransactionsDataWidth } = require('./client/decoder_link');
+const {
+    WRITER_MARKER_KEY, WRITER_LOCK_KEEPALIVE_MS, writerMarkerValue, writerLockName
+} = require('./schema/replica_reset');
 const stateCommitment = require('./state_commitment');
 const metricInterval  = require('./state_commitment/metric_interval.js');
 const { assertBootstrapDepthChains } = require('./config');
@@ -259,6 +262,7 @@ class SyncService {
                     try { await db.close(); } catch(closeErr){ /* pool already gone */ }
                     continue;
                 }
+                if(!(await this.claimClientReplica(db, cfg, key))) continue;
             } else {
                 db = await this.openServerDatabase(cfg);
             }
@@ -288,6 +292,35 @@ class SyncService {
         await this.replicateSchemaFromSource(db, cfg);
         await this.healReplicaSchema(db);
         return db;
+    }
+
+    // The writer lock and marker let bin/reset-replica.js refuse a live client. A lock
+    // held elsewhere (another writer, a reset) refuses the chain until the next re-poll;
+    // a faulted lock call starts the chain and leaves the keepalive retrying the lock.
+    async claimClientReplica(db, cfg, key){
+        const lockName = writerLockName(cfg.db_name);
+        let held;
+        try {
+            held = await db.holdWriterLock(lockName, WRITER_LOCK_KEEPALIVE_MS);
+        } catch(e){
+            getLogger().warn(util.format('Replica writer lock not taken for ' + key + '; starting and retrying it:', e));
+            db.pursueWriterLock(lockName, WRITER_LOCK_KEEPALIVE_MS);
+            held = true;
+        }
+        if(!held){
+            getLogger().error('Refusing to start ' + key + ': another session holds the replica writer lock for ' + cfg.db_name);
+            try { await db.close(); } catch(closeErr){ /* pool already gone */ }
+            return false;
+        }
+        // Best effort: without the marker a reset refuses this replica, nothing worse.
+        try {
+            await db.ensureSyncStateTable({ rethrow: true });
+            const { serverId } = await db.readReplicaWriterMarker(WRITER_MARKER_KEY);
+            await db.writeReplicaWriterMarker(WRITER_MARKER_KEY, writerMarkerValue(serverId));
+        } catch(e){
+            getLogger().warn(util.format('Could not record the replica writer marker for ' + key + ':', e));
+        }
+        return true;
     }
 
     // Tries the source DB directly (faster); when it is unreachable the schema

@@ -33,6 +33,7 @@
   },
   "scripts": {
     "api": "node ./src/api.js",
+    "reset-replica": "node ./bin/reset-replica.js",
     "lint": "eslint .",
     "test": "mocha --require ./test/setup/index.js --timeout 5000 --recursive 'test/unit/**/*.test.js'",
     "ci": "(mocha --require ./test/setup/index.js --timeout 10000 --recursive 'test/unit/**/*.test.js' 'test/chaos/source_tip_read_failclosed.test.js' 'test/boundary/consensus_constants.test.js' --exit; u=$?; npm run ci:security; s=$?; [ $u -gt $s ] && exit $u; exit $s) && npm run ci:bin",

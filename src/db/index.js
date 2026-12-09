@@ -191,6 +191,8 @@ class Database {
 
         this.pool = mariadb.createPool(this.connectionPoolParams);
         this.transactionConnection = null;
+        // The replica writer lock session (db/sync_meta.js), held only by a sync client.
+        this.writerLock = null;
 
         this.circuitState     = 'closed';
         this.circuitFailures  = 0;
@@ -1290,7 +1292,24 @@ class Database {
         return await this.doQuery(query, args, conn, { rethrow: true });
     }
 
+    // A session outside the pool, for state that belongs to the session (an advisory
+    // lock): a pooled connection would carry it back into the pool, and holding one
+    // would take a slot from the sync work.
+    async openDedicatedConnection(){
+        const p = this.connectionPoolParams;
+        return await mariadb.createConnection({
+            host: p.host, port: p.port, user: p.user, password: p.password,
+            database: p.database, connectTimeout: p.connectTimeout, timezone: p.timezone,
+        });
+    }
+
     async close(){
+        // The writer lock session is not pooled, so pool.end() would not end it.
+        try {
+            await this.releaseWriterLock();
+        } catch(e){
+            logger.info(util.format('Error ending the writer lock session:', e));
+        }
         try {
             await this.pool.end();
         } catch(e){
