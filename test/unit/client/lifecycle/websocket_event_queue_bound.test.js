@@ -16,6 +16,7 @@ const Utility = require('../../../../src/util');
 const HashVerifier = require('../../../../src/client/hash_verifier');
 
 const SOURCES = 'http://a:3006,http://b:3006';
+let activeSyncs;
 
 function makeSync(){
     const db = {
@@ -31,9 +32,11 @@ function makeSync(){
         WS_MAX_PENDING_BYTES_PER_SOURCE: 500,
         WS_MAX_PENDING_EVENTS_PER_SOURCE: 2, SNAPSHOT_MAX_CONTENT: 1024
     };
-    return new ClientSync('bitcoin', 'mainnet', db,
+    const sync = new ClientSync('bitcoin', 'mainnet', db,
         { applyBlock: sinon.stub().resolves() }, { rollback: sinon.stub().resolves() },
         new HashVerifier(), config, new Utility());
+    activeSyncs.push(sync);
+    return sync;
 }
 
 function socket(){
@@ -117,9 +120,17 @@ function registerStaleSocketTest(){
 
 describe('ClientSync WebSocket event queue bounds @regression', function(){
     beforeEach(function(){
+        activeSyncs = [];
         sinon.stub(console, 'log'); sinon.stub(console, 'error'); sinon.stub(console, 'warn');
     });
-    afterEach(function(){ sinon.restore(); });
+    afterEach(async function(){
+        try {
+            await Promise.all(activeSyncs.map(sync => sync.stop()));
+        } finally {
+            activeSyncs = [];
+            sinon.restore();
+        }
+    });
     registerOverflowTest();
     registerRejectedHandlerTest();
     registerStaleSocketTest();

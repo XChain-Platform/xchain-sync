@@ -33,6 +33,8 @@ const { OPERATOR_LOCAL_TABLES, SOURCE_UNSTREAMED_TABLES, REPLICA_LEDGER_TABLES, 
 const lifecycle           = require('../table_lifecycle');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { assertSourceTables } = require('./apply_table_policy');
+const stats = require('../stats/engine.js');
+const envConfig = require('../config');
 const util = require('node:util');
 const { getLogger } = require('../observability');
 const logger = getLogger();
@@ -50,6 +52,31 @@ const REPLICA_APPLY_STALL_MS = 5000;
 // Snapshot DELETE preserves this table's allocator, but rollback can mint local
 // ids that must stay at or below the source allocator carried by later rows.
 const POST_SNAPSHOT_AUTO_INCREMENT_TABLES = Object.freeze(['validator_rewards']);
+
+function statsHooksEnabled(){
+    return envConfig.statsReadModelEnabledFromEnv();
+}
+
+function statsDatabase(db){
+    if(db && typeof db.doQueryStrict !== 'function' && typeof db.doQuery === 'function'){
+        Object.defineProperty(db, 'doQueryStrict', {
+            configurable: true,
+            writable: true,
+            value: (query, args, conn) => db.doQuery(query, args, conn, { rethrow: true })
+        });
+    }
+    return db;
+}
+
+function boundedStatsRange(snapshotData){
+    const from = Number(snapshotData.since_block);
+    const to = Number(snapshotData.block_height == null
+        ? snapshotData.since_block : snapshotData.block_height);
+    if(!Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(to) || to < from)
+        throw new Error('Invalid incremental stats range: ' + snapshotData.since_block + '..' +
+            snapshotData.block_height);
+    return { from, to };
+}
 
 // Tables whose presence in a block/catch-up payload can change a token's
 // ownership-escrow gate (a GIVE_OWNERSHIP offer opening or its status moving to a
@@ -327,6 +354,10 @@ class ClientApplier {
         if(data.credits || data.debits)
             await this.rebuildBalancesTouchedBy(data.credits, data.debits);
         await this.updateBlockStateCommitment(payload, data);
+        if(statsHooksEnabled()){
+            const ctx = { coin: this.coinTicker, network: this.network };
+            await stats.refreshForBlock(statsDatabase(this.db), payload.block_index, ctx);
+        }
     }
 
     async updateBlockStateCommitment(payload, data){
@@ -558,6 +589,8 @@ class ClientApplier {
             if(this.shouldSeedSnapshotRoots(snapshotData, dbType))
                 await seedSnapshotRoots(this.db, this.coinTicker, this.network, snapshotData.block_height);
 
+            await this.restartStatsAfterFullSnapshot(dbType);
+
             if((await this.db.commitTransaction()) === false)
                 throw new Error('full snapshot: no open transaction at commit; nothing was committed');
             await this.resetPostSnapshotAutoIncrement();
@@ -573,6 +606,23 @@ class ClientApplier {
     async resetPostSnapshotAutoIncrement(){
         for(const table of POST_SNAPSHOT_AUTO_INCREMENT_TABLES)
             await this.db.resetAutoIncrementToMax(table);
+    }
+
+    async restartStatsAfterFullSnapshot(dbType){
+        if(dbType === 'indexer' && statsHooksEnabled())
+            await stats.restartAll(statsDatabase(this.db));
+    }
+
+    async refreshStatsForIncrementalSnapshot(snapshotData){
+        if(snapshotData.since_block == null || !statsHooksEnabled()) return;
+        const range = boundedStatsRange(snapshotData);
+        const ctx = {
+            coin: this.coinTicker,
+            network: this.network,
+            asOfBlock: range.to
+        };
+        await stats.refreshRange(statsDatabase(this.db), range.from, range.to, ctx);
+        await stats.refreshFromDump(statsDatabase(this.db), snapshotData.tables, ctx);
     }
 
     /**
@@ -683,6 +733,7 @@ class ClientApplier {
                 // bootstrapped replicas must run VERIFY_STATE_COMMITMENT=false).
                 if(isStateCommitmentActive(snapshotData.block_height, this.network, this.coinTicker))
                     await seedSnapshotRoots(this.db, this.coinTicker, this.network, snapshotData.block_height);
+                await this.refreshStatsForIncrementalSnapshot(snapshotData);
             }
             if((await this.db.commitTransaction()) === false)
                 throw new Error('incremental snapshot: no open transaction at commit; nothing was committed');

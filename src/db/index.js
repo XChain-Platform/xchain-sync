@@ -191,6 +191,8 @@ class Database {
 
         this.pool = mariadb.createPool(this.connectionPoolParams);
         this.transactionConnection = null;
+        // The replica writer lock session (db/sync_meta.js), held only by a sync client.
+        this.writerLock = null;
 
         this.circuitState     = 'closed';
         this.circuitFailures  = 0;
@@ -492,6 +494,9 @@ class Database {
             // fail its INSERT with errno 1054.
             { table: 'state_tree_roots', column: 'balances_root_escrow_shadow',
               migration: 'state-tree-roots-balances-root-escrow-shadow' },
+            // Existing replicas need the source digest column before SELECT * rows arrive.
+            { table: 'anchor_actions', column: 'body_sha256',
+              migration: 'anchor-actions-body-sha256' },
             // The key-rebuild preconditions ride the same ADD COLUMN loop, so the columns
             // land in this step and the rebuilds that name them run against a converged
             // table later in the SAME startup. Both are NOT NULL DEFAULT 0, so the add
@@ -768,7 +773,15 @@ class Database {
             // block_index_doge, and the mirrored-checkpoint candidate read ranges on
             // (chain, network, block_index). No other key serves either.
             { table: 'anchor_actions',    indexName: 'idx_anchor_block_doge', columns: '(block_index_doge)', migration: 'anchor-actions-idx-anchor-block-doge' },
-            { table: 'state_checkpoints', indexName: 'idx_chain_block',       columns: '(chain, network, block_index)', migration: 'state-checkpoints-idx-chain-block' }
+            { table: 'state_checkpoints', indexName: 'idx_chain_block',       columns: '(chain, network, block_index)', migration: 'state-checkpoints-idx-chain-block' },
+            // Explorer block windows anchor on time and use block index as their stable tie breaker.
+            { table: 'blocks', indexName: 'block_time', columns: '(block_time, block_index)', migration: 'blocks-block-time' },
+            // Explorer contract statistics seek contracts by their containing block.
+            { table: 'contracts', indexName: 'block_index', columns: '(block_index)', migration: 'contracts-block-index' },
+            // Explorer gas statistics seek executions by gas used and action index.
+            { table: 'contract_executions', indexName: 'gas_used', columns: '(gas_used, action_index)', migration: 'contract-executions-gas-used' },
+            // Explorer method statistics seek executions by method prefix and action index.
+            { table: 'contract_executions', indexName: 'method_name', columns: '(method_name(191), action_index)', migration: 'contract-executions-method-name' }
         ];
         for(let { table, indexName, migration } of ensureIndexes){
             let tableRows = await this.doQuery(
@@ -1279,7 +1292,24 @@ class Database {
         return await this.doQuery(query, args, conn, { rethrow: true });
     }
 
+    // A session outside the pool, for state that belongs to the session (an advisory
+    // lock): a pooled connection would carry it back into the pool, and holding one
+    // would take a slot from the sync work.
+    async openDedicatedConnection(){
+        const p = this.connectionPoolParams;
+        return await mariadb.createConnection({
+            host: p.host, port: p.port, user: p.user, password: p.password,
+            database: p.database, connectTimeout: p.connectTimeout, timezone: p.timezone,
+        });
+    }
+
     async close(){
+        // The writer lock session is not pooled, so pool.end() would not end it.
+        try {
+            await this.releaseWriterLock();
+        } catch(e){
+            logger.info(util.format('Error ending the writer lock session:', e));
+        }
         try {
             await this.pool.end();
         } catch(e){

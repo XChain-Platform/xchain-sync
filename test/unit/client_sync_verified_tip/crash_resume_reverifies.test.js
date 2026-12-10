@@ -13,9 +13,13 @@
 // an uninterrupted run still halts after a crash, a recompute error or a lost halt write.
 const assert = require('assert');
 const H = require('../../helpers/offline_replica');
+const envConfig = require('../../../src/config');
 
 describe('ClientSync: resume re-verifies every unverified block @regression', function(){
-    beforeEach(function(){ H.captureLogs(); });
+    beforeEach(function(){
+        H.captureLogs();
+        H.sinon.stub(envConfig, 'statsReadModelEnabledFromEnv').returns(false);
+    });
     afterEach(function(){ H.sinon.restore(); });
 
     async function drive(sync, origin, from, to){

@@ -15,6 +15,7 @@
  ********************************************************************/
 
 const assert = require('assert');
+const crypto = require('crypto');
 const checkpoint = require('../../../src/checkpoint');
 
 describe('vendored checkpoint verifier fold-wrapper canonical @regression', function(){
@@ -40,4 +41,80 @@ describe('vendored checkpoint verifier fold-wrapper canonical @regression', func
             'EQUIV|XCHECKPOINT|BTC|regtest|100|7|0||' + plainRaw,
             'a null fold_archive must add neither the archive suffix nor the round-id seq');
     });
+});
+
+describe('fold-wrapper body digest signatures @regression', function(){
+    const bodyDigest = crypto.createHash('sha256').update('{"matches":[]}').digest('hex');
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const pubkey = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+    const validators = [{ pubkey, source: pubkey, weight: '100' }];
+
+    function fixture(network, digest){
+        const cp = { chain: 'BTC', network, block_index: 100,
+            block_hash: 'c0'.repeat(32), ledger_hash: 'a1'.repeat(32),
+            actions_hash: 'b2'.repeat(32), contract_hash: 'c3'.repeat(32),
+            checkpoint_seq: 7, snapshot_block: 100,
+            state_root: 'd4'.repeat(32), state_root_version: 1,
+            block_merkle_root: 'e5'.repeat(32), block_merkle_version: 1,
+            fold_archive: { match_batch_seq: 42, match_count: 17, batch_crc32: '9C4E1B22', total_chunks: 1 } };
+        let canonical = ['XCHECKPOINT', 'BTC', network, '100', 'c0'.repeat(32), 'a1'.repeat(32),
+            'b2'.repeat(32), 'c3'.repeat(32), '7', '100'].join('|');
+        if(network === 'regtest'){
+            canonical += '|' + ['d4'.repeat(32), '1', 'e5'.repeat(32), '1'].join('|');
+            canonical = 'EQUIV|XCHECKPOINT|BTC|regtest|100|7|42|0||' + canonical;
+        }
+        canonical += '|42|17|9c4e1b22|1';
+        if(digest != null){
+            cp.fold_archive.body_sha256 = digest;
+            canonical += '|' + digest;
+        }
+        cp.validator_signatures = [{ pubkey,
+            sig: crypto.sign(null, Buffer.from(canonical, 'utf8'), privateKey).toString('hex') }];
+        return { cp, canonical };
+    }
+
+    for(const network of ['mainnet', 'regtest']){
+        it(network + ': preserves and verifies the legacy four-field archive suffix', function(){
+            const { cp, canonical } = fixture(network);
+            assert.strictEqual(checkpoint.canonicalCheckpoint(cp), canonical);
+            assert.strictEqual(checkpoint.verifyCheckpoint(cp, validators).valid, true);
+            cp.fold_archive.body_sha256 = null;
+            assert.strictEqual(checkpoint.canonicalCheckpoint(cp), canonical);
+            assert.strictEqual(checkpoint.verifyCheckpoint(cp, validators).valid, true);
+        });
+
+        it(network + ': appends the fifth canonical segment when the body digest is present', function(){
+            const { cp, canonical } = fixture(network, bodyDigest);
+            assert.strictEqual(checkpoint.canonicalCheckpoint(cp), canonical);
+        });
+
+        it(network + ': verifies an independently signed digest-bearing wrapper after JSON parsing', function(){
+            const { cp } = fixture(network, bodyDigest);
+            const parsed = JSON.parse(JSON.stringify(cp));
+            parsed.validator_signatures = JSON.stringify(parsed.validator_signatures);
+            const result = checkpoint.verifyCheckpoint(parsed, validators);
+            assert.strictEqual(result.valid, true);
+            assert.strictEqual(result.validSigs, 1);
+        });
+
+        it(network + ': rejects a changed or removed digest on a signed wrapper', function(){
+            const { cp } = fixture(network, bodyDigest);
+            cp.fold_archive.body_sha256 = 'ff'.repeat(32);
+            let result = checkpoint.verifyCheckpoint(cp, validators);
+            assert.strictEqual(result.valid, false);
+            assert.strictEqual(result.validSigs, 0);
+            delete cp.fold_archive.body_sha256;
+            result = checkpoint.verifyCheckpoint(cp, validators);
+            assert.strictEqual(result.valid, false);
+            assert.strictEqual(result.validSigs, 0);
+        });
+
+        it(network + ': rejects an unsigned digest injected into a legacy-signed wrapper', function(){
+            const { cp } = fixture(network);
+            cp.fold_archive.body_sha256 = bodyDigest;
+            const result = checkpoint.verifyCheckpoint(cp, validators);
+            assert.strictEqual(result.valid, false);
+            assert.strictEqual(result.validSigs, 0);
+        });
+    }
 });

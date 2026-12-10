@@ -15,12 +15,11 @@
 'use strict';
 
 // Columns the DATABASE computes, which a replication INSERT must never name.
-// The source ships block-scoped rows with SELECT *, so a generated column rides the
-// wire like any other and ClientApplier builds its INSERT column list from the row's
-// own keys. Naming a generated column is MariaDB errno 1906: a warning on a permissive
-// server, a hard error under STRICT_TRANS_TABLES (the modern default), so a follower
-// replicating a chain that writes contract state fails its block apply, rolls back,
-// retries the same block and never advances.
+// The source ships block-scoped rows and full snapshots with SELECT *, so a generated
+// column rides the wire like any other and ClientApplier builds its INSERT column list
+// from the row's own keys. Naming a generated column is MariaDB errno 1906: a warning
+// on a permissive server and a hard error under STRICT_TRANS_TABLES (the modern
+// default). A follower then rolls back and cannot apply that payload.
 //
 // The failure is wider than the one gate it belongs to. state_key_bin comes with the
 // state_key_collation flag-day, and contract_state rides the per-block stream on its
@@ -35,6 +34,8 @@
 // derives this map from the indexer's own DDL and fails if a table gains or loses a
 // generated column.
 const GENERATED_COLUMNS = Object.freeze({
+    // Numeric shadow of amount, GENERATED ALWAYS AS (CAST(amount AS DECIMAL(65,18))) VIRTUAL.
+    balances: Object.freeze(['amount_num']),
     // Binary-collation shadow of state_key, GENERATED ALWAYS AS (state_key) VIRTUAL.
     contract_state: Object.freeze(['state_key_bin'])
 });

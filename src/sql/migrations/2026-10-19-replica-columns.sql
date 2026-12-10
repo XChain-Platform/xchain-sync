@@ -22,6 +22,8 @@ ALTER TABLE `state_tree_roots` ADD COLUMN `balances_root_escrow_shadow` CHAR(64)
 ALTER TABLE `anchor_actions` ADD COLUMN IF NOT EXISTS `section_index` TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER `action_index`;
 -- migration-key: anchor-actions-section-index-add
 ALTER TABLE `anchor_actions` ADD COLUMN `section_index` TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER `action_index`;
+-- migration-key: anchor-actions-body-sha256
+ALTER TABLE `anchor_actions` ADD COLUMN IF NOT EXISTS `body_sha256` VARCHAR(64) DEFAULT NULL AFTER `block_index_doge`;
 -- migration-key: validator-rewards-round-qualifier
 ALTER TABLE `validator_rewards` ADD COLUMN IF NOT EXISTS `round_qualifier` BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER `round_reference`;
 -- migration-key: validator-rewards-round-qualifier-add

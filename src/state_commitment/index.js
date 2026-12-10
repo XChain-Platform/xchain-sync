@@ -36,8 +36,9 @@
  *     db.stakeWeightsSql is locked byte-identical to the indexer by the cross-repo
  *     drift guard in test/unit/rollback_coverage.test.js.
  *
- * DbNodeStore, MemoryNodeStore and PersistentSMT.update / buildFull / prove are
- * byte-identical to the indexer, and assembleStateRoot, extraSubRootColumn,
+ * DbNodeStore, MemoryNodeStore, BlockNodeStore, applySmtUpdates and
+ * PersistentSMT.update / buildFull / prove are byte-identical in behaviour to
+ * the indexer, and assembleStateRoot, extraSubRootColumn,
  * reservedSubRootCandidates and shadowSubRoots are identical to it in code
  * (comments aside); merkle.js
  * itself is a verbatim copy. The golden vectors + the persistent-vs-reference fuzz
@@ -50,9 +51,10 @@
  *   - computeBlockMerkleRoot takes network/coin and hands them to getBlockLeafRows,
  *     which applies the state_key collation flag-day there; the indexer applies it
  *     earlier, in its getBlockHashes stash, so both hash the same rows.
- *   - buildFullBalancesRoot builds its own PersistentSMT and runs the nonzero-net
- *     balances SQL inline; the indexer passes the tree in (buildFullBalancesRootWith)
- *     and runs the same SQL text through getNonzeroNetBalances.
+ *   - buildFullBalancesRoot accepts the block's shared PersistentSMT or builds its
+ *     own and runs the nonzero-net balances SQL inline; the indexer passes the tree
+ *     into buildFullBalancesRootWith and runs the same SQL through
+ *     getNonzeroNetBalances.
  *   - The leaf encoders _nz / _leafOrNull are the indexer's canonicalAmountOf /
  *     leafOrNull (leaf_values.js) under other names.
  *   - The indexer block path reads leaves through ledger_reads getNetBalances,
@@ -123,6 +125,13 @@ const { getLogger } = require('../observability');
 // blocks below that issue them.
 const NODE_ROWS    = require('../db/subtree/node_store_rows.js');
 const ORPHAN_READS = require('../db/subtree/orphan_stats_reads.js');
+const {
+    BLOCK_NODE_HELD_MAX,
+    BLOCK_NODE_PUT_CHUNK,
+    BLOCK_NODE_READ_GROUP,
+    BlockNodeStore,
+    applySmtUpdates
+} = require('./block_node_store.js');
 // The one environment read the orphan walk re-takes on every call, through the
 // config home so this twin block carries no environment read of its own.
 const { readEnvNow } = require('../config.js');
@@ -487,15 +496,10 @@ function extraSubRootColumn(extraSubRoots, slotName){
 // candidate is computed and stored but not committed) is a deliberate future
 // change to this one condition, and it is safe precisely because the column
 // read is gated separately.
-async function reservedSubRootCandidates(db, chain, network, blockIndex){
+async function reservedSubRootCandidates(db, chain, network, blockIndex, smt){
     if(!SUB.isSubtreeActive('contract_state_root', blockIndex, network, chain)) return null;
-    const smt = new PersistentSMT(new DbNodeStore(db));
-    // `shadow` is passed EXPLICITLY false, byte-for-byte with the indexer twin's
-    // call site. It reads as a falsy ternary either way today, so this is not a
-    // live divergence; it is closed because a future three-state `shadow` that
-    // told undefined from false would fork the follower's contract_state_root
-    // candidate here with nothing in either twin's tests to catch it.
-    return { contract_state_root: await CST.resolveContractStateRoot(db, smt, chain, network, blockIndex, false) };
+    const tree = smt || new PersistentSMT(new DbNodeStore(db));
+    return { contract_state_root: await CST.resolveContractStateRoot(db, tree, chain, network, blockIndex, false) };
 }
 
 // Shadow-compute window (spec §7 step 1): the WOULD-BE sub-roots at a height where
@@ -504,10 +508,10 @@ async function reservedSubRootCandidates(db, chain, network, blockIndex){
 // reach state_root; it is persisted to its own column for cross-twin comparison.
 // Null while nothing is shadowing, which is the fleet's state today, and the same
 // zero-query rule applies: an inert chain does not read contract_state at all.
-async function shadowSubRoots(db, chain, network, blockIndex){
+async function shadowSubRoots(db, chain, network, blockIndex, smt){
     if(!SUB.isSubtreeShadowActive('contract_state_root', blockIndex, network, chain)) return null;
-    const smt = new PersistentSMT(new DbNodeStore(db));
-    return { contract_state_root: await CST.resolveContractStateRoot(db, smt, chain, network, blockIndex, true) };
+    const tree = smt || new PersistentSMT(new DbNodeStore(db));
+    return { contract_state_root: await CST.resolveContractStateRoot(db, tree, chain, network, blockIndex, true) };
 }
 
 // ---- Leaf value derivation (authoritative, never the balances cache) --------
@@ -580,8 +584,8 @@ async function computeBlockMerkleRoot(db, blockIndex, network, coin){
 // balances SMT from ALL pre-existing nonzero net balances (escrow leaf deferred
 // from v1, see note above). Mirrors the indexer's buildFullBalancesRoot (CAST AS
 // CHAR, normalised by canonicalAmount). Persists nodes.
-async function buildFullBalancesRoot(db, chain, network, blockIndex, opts){
-    const smt = new PersistentSMT(new DbNodeStore(db));
+async function buildFullBalancesRoot(db, chain, network, blockIndex, opts, smt){
+    const tree = smt || new PersistentSMT(new DbNodeStore(db));
     let root = EMPTY_ROOT_HEX;
     const bals = await db.doQueryStrict(
         `SELECT a.address AS address, t.tick AS tick, CAST(SUM(s.amt) AS CHAR) AS net FROM (
@@ -593,11 +597,17 @@ async function buildFullBalancesRoot(db, chain, network, blockIndex, opts){
          INNER JOIN index_tickers   t ON t.id=s.tick_id
          GROUP BY s.address_id, s.tick_id
          HAVING SUM(s.amt) <> 0`, []);
-    for(const r of bals){
-        if(r.address == null || r.tick == null) continue;
-        const leaf = _leafOrNull(r.net);
-        if(leaf == null) continue;
-        root = await smt.update(root, M.balanceKey(chain, network, r.address, r.tick), leaf);
+    for(let offset = 0; offset < bals.length; offset += BLOCK_NODE_READ_GROUP){
+        const updates = [];
+        for(const r of bals.slice(offset, offset + BLOCK_NODE_READ_GROUP)){
+            if(r.address == null || r.tick == null) continue;
+            const leaf = _leafOrNull(r.net);
+            if(leaf != null) updates.push({
+                key: M.balanceKey(chain, network, r.address, r.tick),
+                leaf
+            });
+        }
+        root = await applySmtUpdates(tree, root, updates);
     }
     // XCHAIN_ESC locked-balance leaves (Stage B), height-gated. Work item 2: this
     // function had NO height and three callers (activation-boundary init, the
@@ -609,8 +619,11 @@ async function buildFullBalancesRoot(db, chain, network, blockIndex, opts){
     // opts.forceEscrowLeaves is the §7 shadow window's build of the SAME set at
     // heights where the leaf is not yet committed; only the shadow path passes it.
     if(SUB.isEscrowLockedLeafActive(blockIndex, network, chain) || (opts && opts.forceEscrowLeaves)){
-        for(const e of await ESC.liveEscrowLeaves(db))
-            root = await smt.update(root, M.escrowKey(chain, network, e.address, e.tick), e.leaf);
+        const updates = (await ESC.liveEscrowLeaves(db)).map(e => ({
+            key: M.escrowKey(chain, network, e.address, e.tick),
+            leaf: e.leaf
+        }));
+        root = await applySmtUpdates(tree, root, updates);
     }
     return root;
 }
@@ -768,19 +781,21 @@ async function computeFollowerBalancesRoot(db, smt, chain, network, blockIndex, 
             getLogger().warn('stateCommitment: no prior state_tree_roots row for ' + chain + '/' + network +
                 ' block ' + (blockIndex - 1) + '; full-recomputing balances_root for block ' + blockIndex +
                 ' instead of threading from the empty root (snapshot-bootstrap or activation rolled below this height)');
-        const balancesRoot = await buildFullBalancesRoot(db, chain, network, blockIndex);
+        const balancesRoot = await buildFullBalancesRoot(db, chain, network, blockIndex, undefined, smt);
         return { balancesRoot, shadowBalanceUpdates: null, escShadow };
     }
     let root = prior.balances_root;
     const shadowBalanceUpdates = escShadow ? [] : null;
+    const updates = [];
     for(const entry of (touchedKeys || [])){
         const address = entry.address, tick = entry.tick;
         if(address == null || tick == null || tick === '') continue;
         const balLeaf = _leafOrNull(await getNetBalance(db, address, tick));
         const balKey  = M.balanceKey(chain, network, address, tick);
-        root = await smt.update(root, balKey, balLeaf);
+        updates.push({ key: balKey, leaf: balLeaf });
         if(shadowBalanceUpdates) shadowBalanceUpdates.push({ key: balKey, leaf: balLeaf });
     }
+    root = await applySmtUpdates(smt, root, updates);
     if(SUB.isEscrowLockedLeafActive(blockIndex, network, chain)){
         root = await ESC.applyEscrowLeaves(db, smt, root, chain, network, blockIndex);
     }
@@ -805,7 +820,8 @@ async function computeFollowerStakesRoot(db, smt, chain, network, blockIndex){
 // (gatherStakeEntries; EMPTY on non-BTC), so the returned state_root is fully
 // verifiable; ClientSync compares balances_root + block_merkle_root + state_root.
 async function computeFollowerRoots(db, chain, network, blockIndex, touchedKeys, isActivationBlock){
-    const smt = new PersistentSMT(new DbNodeStore(db));
+    const nodeStore = new BlockNodeStore(new DbNodeStore(db));
+    const smt = new PersistentSMT(nodeStore);
     const balances = await computeFollowerBalancesRoot(
         db, smt, chain, network, blockIndex, touchedKeys, isActivationBlock);
     const { balancesRoot, shadowBalanceUpdates, escShadow } = balances;
@@ -817,7 +833,8 @@ async function computeFollowerRoots(db, chain, network, blockIndex, touchedKeys,
     if(chain === 'BTC')
         stakesRoot = await computeFollowerStakesRoot(db, smt, chain, network, blockIndex);
 
-    const extraSubRoots   = SUB.gateSubRoots(await reservedSubRootCandidates(db, chain, network, blockIndex), blockIndex, network, chain);
+    const extraSubRoots   = SUB.gateSubRoots(
+        await reservedSubRootCandidates(db, chain, network, blockIndex, smt), blockIndex, network, chain);
     const stateRoot       = assembleStateRoot(balancesRoot, stakesRoot, extraSubRoots);
     // Extension columns are read back OUT of the gated object, never off the
     // candidate: the column and the state_root it must reassemble to are then
@@ -831,15 +848,19 @@ async function computeFollowerRoots(db, chain, network, blockIndex, touchedKeys,
     // so there is no path by which it can reach state_root. Null on every chain
     // today, and an inert chain does not query contract_state at all.
     const contractStateShadow = extraSubRootColumn(
-        await shadowSubRoots(db, chain, network, blockIndex), 'contract_state_root');
+        await shadowSubRoots(db, chain, network, blockIndex, smt), 'contract_state_root');
     // Stage B's shadow (spec §7, amended): the would-be balances_root with the
     // locked leaves applied, threading through its own column. Never routed
     // anywhere near assembleStateRoot, so no committed root can move; null on
     // every chain today (the shadow map is empty).
     const balancesEscrowShadow = !escShadow ? null :
         await ESC.resolveShadowBalancesRoot(db, smt, chain, network, blockIndex, shadowBalanceUpdates,
-            () => buildFullBalancesRoot(db, chain, network, blockIndex, { forceEscrowLeaves: true }));
+            () => buildFullBalancesRoot(db, chain, network, blockIndex, { forceEscrowLeaves: true }, smt));
     const blockMerkleRoot = await computeBlockMerkleRoot(db, blockIndex, network, chain);
+
+    // Every tree and proof above reads block-local rows through nodeStore. Flush
+    // them once, in hash order, before publishing roots that reference them.
+    await nodeStore.flush();
 
     await db.doQueryStrict(
         `INSERT INTO state_tree_roots
@@ -904,9 +925,14 @@ async function seedSnapshotRoots(db, chain, network, blockHeight){
 
 module.exports = {
     EMPTY_ROOT_HEX,
+    BLOCK_NODE_HELD_MAX,
+    BLOCK_NODE_PUT_CHUNK,
+    BLOCK_NODE_READ_GROUP,
     DbNodeStore,
+    BlockNodeStore,
     MemoryNodeStore,
     PersistentSMT,
+    applySmtUpdates,
     assembleStateRoot,
     extraSubRootColumn,
     reservedSubRootCandidates,

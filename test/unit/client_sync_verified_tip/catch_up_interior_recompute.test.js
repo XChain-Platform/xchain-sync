@@ -12,9 +12,13 @@
 // a hashed difference in a block strictly inside the range halts the replica.
 const assert = require('assert');
 const H = require('../../helpers/offline_replica');
+const envConfig = require('../../../src/config');
 
 describe('ClientSync: catch-up verifies every block of the range @regression', function(){
-    beforeEach(function(){ H.captureLogs(); });
+    beforeEach(function(){
+        H.captureLogs();
+        H.sinon.stub(envConfig, 'statsReadModelEnabledFromEnv').returns(false);
+    });
     afterEach(function(){ H.sinon.restore(); });
 
     for(const kind of ['changed_row', 'missing_row', 'extra_row', 'hashed_tx_index']){

@@ -108,6 +108,7 @@ describe('Database.ensureReplicatedColumns()', function () {
             'ALTER TABLE `state_tree_roots` ADD COLUMN `contract_state_root` CHAR(64) NULL AFTER `block_merkle_root`',
             'ALTER TABLE `state_tree_roots` ADD COLUMN `contract_state_root_shadow` CHAR(64) NULL AFTER `contract_state_root`',
             'ALTER TABLE `state_tree_roots` ADD COLUMN `balances_root_escrow_shadow` CHAR(64) NULL AFTER `contract_state_root_shadow`',
+            'ALTER TABLE `anchor_actions` ADD COLUMN IF NOT EXISTS `body_sha256` VARCHAR(64) DEFAULT NULL AFTER `block_index_doge`',
             // The three key-rebuild preconditions: the rebuilds in
             // ensureReplicaSecondaryIndexes name these columns, so they must land in this
             // step, ahead of it, in the same startup.

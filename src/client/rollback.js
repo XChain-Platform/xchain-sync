@@ -27,6 +27,8 @@
 
 const balanceHelpers = require('../db/balance_helpers');
 const tokenRefold    = require('../db/token_refold');
+const stats          = require('../stats/engine.js');
+const envConfig      = require('../config');
 const lifecycle      = require('../table_lifecycle');
 const replicatedTables = require('../schema/replicated_tables');
 const { activationDelayBlocks, gasTickSymbol, coinTicker } = require('../consensus-constants');
@@ -303,6 +305,17 @@ class ClientRollback {
         // ClientSync's reorg-rollback-failed catch record the durable halt. The source twin
         // carries the same note (xchain-indexer/src/rollback/read_phase.js).
         let firstActionIndex = await this.db.getFirstActionIndex(block_index, null, { rethrow: true });
+
+        const statsEnabled = envConfig.statsReadModelEnabledFromEnv() &&
+            this.db && typeof this.db.getLastBlock === 'function' &&
+            typeof this.db.doQueryStrict === 'function';
+        const statsCtx = { coin: this.coin, network: this.network };
+        let collectedStats = null;
+        if(statsEnabled){
+            const storedTip = await this.db.getLastBlock(null, { rethrow: true });
+            collectedStats = await stats.collectRange(
+                this.db, block_index, storedTip, statsCtx);
+        }
 
         // Truncation floor, read BEFORE the transaction opens (getSyncState may run its
         // one-time CREATE TABLE, and DDL inside a transaction implicitly commits in
@@ -1411,6 +1424,9 @@ class ClientRollback {
                 // step and rethrow real faults so the outer catch rolls back.
                 if(e.errno !== 1146){ logger.error(util.format('recomputeTokenSupplies after rollback failed:', e)); throw e; }
             }
+
+            if(statsEnabled)
+                await stats.applyRollback(this.db, collectedStats, block_index - 1, statsCtx);
 
             if((await this.db.commitTransaction()) === false)
                 throw new Error('indexer rollback to block ' + block_index + ': no open transaction at commit; nothing was committed');

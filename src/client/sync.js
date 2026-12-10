@@ -49,6 +49,7 @@ const { retroactiveCapBlocks, admitRetroactiveRewind } = require('./retroactive_
 const replicatedTables = require('../schema/replicated_tables');
 const { parseCreateTableDdl } = require('../schema/create_table_ddl');
 const tableLifecycle = require('../table_lifecycle');
+const stats = require('../stats/engine.js');
 const { isSchemaGapError } = require('../db/tables/schema_gap');
 const { SCHEMA_VERSION } = require('../schema/version');
 const { activationDelayBlocks, gasTickSymbol, coinTicker, btcStakeCapabilities, VALIDATOR_QUERY_LIMIT } = require('../consensus-constants');
@@ -1113,6 +1114,7 @@ class ClientSync {
         // startup, and its copy blocks it the same way.
         if(await this.restorePendingHalt()) return 'halted';
         if(this._stopping) return 'stopped';
+        if(await this.resumePendingRewind() === 'halted') return 'halted';
         if(this.lastAppliedBlock === null){
             // A configured truncation depth selects recent-height bootstrap.
             if(this._truncatedDepth >= 1){
@@ -2613,25 +2615,89 @@ class ClientSync {
         return rows;
     }
 
-    async repairChangedSyncMeta(source, changedEpochs, tip, reorgGeneration){
-        if(this.dbType !== 'indexer' || !changedEpochs || changedEpochs.length === 0) return true;
-        let floor = this.syncMetaRepairFloor(tip);
-        let repairs = [];
-        for(let epoch of changedEpochs){
+    // Key the durable list of sync_meta ranges whose epoch root committed before their rows
+    // were replaced; a later pass cannot rediscover them from the roots.
+    syncMetaRepairPendingKey(){ return 'sync_meta_repair_pending:' + this.dbType; }
+
+    async loadSyncMetaRepairPending(){
+        if(!this.db || typeof this.db.getSyncState !== 'function') return [];
+        const raw = await this.db.getSyncState(this.syncMetaRepairPendingKey(), { rethrow: true });
+        if(raw === null || raw === undefined) return [];
+        let parsed = null;
+        try { parsed = JSON.parse(raw); } catch(e){ parsed = null; }
+        if(!Array.isArray(parsed)) throw new Error('Unreadable ' + this.syncMetaRepairPendingKey() + ' record');
+        return parsed.filter(r => r && Number.isSafeInteger(r.start_block) && Number.isSafeInteger(r.end_block) &&
+            r.start_block >= 0 && r.end_block >= r.start_block)
+            .map(r => ({ start_block: r.start_block, end_block: r.end_block }));
+    }
+
+    async saveSyncMetaRepairPending(ranges){
+        if(!this.db || typeof this.db.setSyncState !== 'function') return;
+        if(!ranges.length){
+            if(typeof this.db.deleteSyncState === 'function')
+                await this.db.deleteSyncState(this.syncMetaRepairPendingKey());
+            return;
+        }
+        if(await this.db.setSyncState(this.syncMetaRepairPendingKey(), JSON.stringify(ranges), { rethrow: true }) === false)
+            throw new Error('sync_meta repair pending record write failed');
+    }
+
+    // Stop the pass on a halt ('blocked'); defer the write but continue the pass on a strict hold.
+    syncMetaRepairGate(tip){
+        if(!this.incrementalCatchUpBlocked(tip)) return null;
+        return this._halted ? 'blocked' : true;
+    }
+
+    // Merge new epoch ranges into the durable pending list; runs under the apply lock so the
+    // write never joins, or rolls back with, an apply transaction.
+    async recordSyncMetaRepairPending(changedEpochs, floor){
+        let fresh = [];
+        for(let epoch of (changedEpochs || [])){
             let startBlock = Math.max(Number(epoch.start_block), floor);
             let endBlock = Number(epoch.end_block);
             if(!Number.isSafeInteger(startBlock) || !Number.isSafeInteger(endBlock) || endBlock < startBlock)
                 continue;
+            fresh.push({ start_block: startBlock, end_block: endBlock });
+        }
+        let stored = await this.loadSyncMetaRepairPending();
+        let pending = [];
+        for(let range of stored.concat(fresh)){
+            let startBlock = Math.max(range.start_block, floor);
+            if(range.end_block < startBlock) continue;
+            if(!pending.some(p => p.start_block === startBlock && p.end_block === range.end_block))
+                pending.push({ start_block: startBlock, end_block: range.end_block });
+        }
+        if(pending.length !== stored.length || fresh.length) await this.saveSyncMetaRepairPending(pending);
+        return pending;
+    }
+
+    async repairChangedSyncMeta(source, changedEpochs, tip, reorgGeneration){
+        if(this.dbType !== 'indexer') return true;
+        let floor = this.syncMetaRepairFloor(tip);
+        // Record new ranges before any download so a halt or stop cannot drop them.
+        let pending = await this.withApplyLock(() => this.recordSyncMetaRepairPending(changedEpochs, floor));
+        let due = pending.filter(r => r.end_block <= Number(tip));
+        if(due.length === 0) return true;
+        let gate = this.syncMetaRepairGate(tip);
+        if(gate) return gate;
+        let repairs = [];
+        for(let range of due){
             repairs.push({
-                startBlock,
-                endBlock,
-                rows: await this.downloadSyncMetaRepairRows(source, startBlock, endBlock)
+                startBlock: range.start_block,
+                endBlock: range.end_block,
+                rows: await this.downloadSyncMetaRepairRows(source, range.start_block, range.end_block)
             });
         }
         return await this.withApplyLock(async () => {
             if(reorgGeneration !== this._reorgGeneration) return false;
-            for(let repair of repairs)
+            for(let repair of repairs){
+                // Re-check per range: a halt or strict hold raised during the download wins.
+                gate = this.syncMetaRepairGate(tip);
+                if(gate) return gate;
                 await this.applier.replaceSyncMetaRange(repair.startBlock, repair.endBlock, repair.rows);
+                pending = pending.filter(p => p.start_block !== repair.startBlock || p.end_block !== repair.endBlock);
+                await this.saveSyncMetaRepairPending(pending);
+            }
             return true;
         });
     }
@@ -2640,6 +2706,8 @@ class ClientSync {
         if(!applyResult || applyResult.status !== 'applied') return false;
         let repaired = await this.repairChangedSyncMeta(
             source, applyResult.changedMerkleEpochs, tip, applyResult.reorgGeneration);
+        // Stop the pass without queuing a re-run; a blocked repair stays durably pending.
+        if(repaired === 'blocked') return true;
         if(repaired) return false;
         this._catchUpPending = true;
         this._catchUpTipMoved = true;
@@ -3625,6 +3693,8 @@ class ClientSync {
             try {
                 await this.db.deleteAllRows(table);
                 if(rows.length) await this.applier.insertRows(table, rows);
+                if(this.dbType === 'indexer' && envConfig.statsReadModelEnabledFromEnv())
+                    await stats.restartFamiliesReading(this.db, table);
                 if((await this.db.commitTransaction()) === false)
                     throw new Error('stream-table repair: no open transaction at commit');
             } catch(e){
@@ -5511,15 +5581,42 @@ class ClientSync {
         await this.db.deleteSyncState(this.rollbackGuardStateKey());
     }
 
-    // Operator clear: acknowledge an investigated divergence and allow resume.
-    // Never automatic: a halted validator must not self-resume onto a contested
-    // chain. Clearing does not vouch for any block: the committed blocks above the
-    // verified-tip marker (the halted block among them, when it was committed) recompute
-    // before the next catch-up pass, live block or restart advances the replica, and the
-    // stored tip's state_hash is recomputed with them. A block whose rows fail their own
-    // hashes, or a stored tip whose state_hash does not reproduce, halts again and only a
-    // re-seed moves past it. A halt of another kind (no source quorum, train activation,
-    // a checkpoint, a state-commitment divergence) is the operator's ruling to clear.
+    pendingRewindKey(){ return 'pending_rewind:' + this.dbType; }
+
+    async recordPendingRewind(blockIndex){
+        if(!this.db || typeof this.db.setSyncState !== 'function')
+            throw new Error('pending rewind durable store is unavailable');
+        const saved = await this.db.setSyncState(this.pendingRewindKey(), String(blockIndex), { rethrow: true });
+        if(saved === false) throw new Error('pending rewind record write failed');
+    }
+
+    async readPendingRewind(){
+        if(!this.db || typeof this.db.getSyncState !== 'function') return null;
+        const raw = await this.db.getSyncState(this.pendingRewindKey(), { rethrow: true });
+        if(raw === null || raw === undefined) return null;
+        const blockIndex = Number(raw);
+        if(!Number.isSafeInteger(blockIndex) || blockIndex < 0)
+            throw new Error('pending rewind record is invalid: ' + String(raw));
+        return blockIndex;
+    }
+
+    async clearPendingRewind(){
+        if(!this.db || typeof this.db.deleteSyncState !== 'function') return false;
+        return await this.db.deleteSyncState(this.pendingRewindKey()) !== false;
+    }
+
+    async resumePendingRewind(){
+        const blockIndex = await this.readPendingRewind();
+        if(blockIndex === null) return 'ok';
+        getLogger().warn('Recovering the pending reorg rewind to block ' + blockIndex + ' for ' +
+            this.replicaLabel() + ' before startup catch-up');
+        await this.resetRollbackGuardState();
+        await this.rewindRefusedReorgAfterClear(blockIndex);
+        return this.isHalted() ? 'halted' : 'ok';
+    }
+
+    // Persist an owed max-depth rewind before clearing its halt, then remove the marker
+    // only after the rewind and its post-rewind tip read succeed.
     async clearHalt(){
         const wasDurable = this._haltDurable;
         // A halt write still being retried belongs to the halt being cleared.
@@ -5547,9 +5644,13 @@ class ClientSync {
                 '/' + this.dbType + '; the saved row was deleted');
             return invalid;
         }
-        // Fail closed when the durable clear does not land: sync_halt still holds the halt and the
-        // next start would halt on it, so keep it in force, keep its copy and resume an owed write.
-        try { await this.db.clearHalt(this.dbType); } catch(e){
+        const was = this.getHaltInfo();
+        // Fail closed when either durable write does not land: keep the halt and its copy in force.
+        try {
+            if(was && was.reason === 'max-rollback-depth-exceeded')
+                await this.recordPendingRewind(was.blockIndex);
+            await this.db.clearHalt(this.dbType);
+        } catch(e){
             this._haltDurable = wasDurable;
             if(wasDurable === false && this._halted) this.scheduleHaltPersistRetry(this._halted, 5000);
             getLogger().error(util.format('clearHalt persistence failed; the halt stays in force:', e));
@@ -5558,7 +5659,6 @@ class ClientSync {
         }
         await this.dropPendingHaltCopy();
         await this.dropSnapshotPendingForClear(this._halted);
-        const was = this._halted;
         if(was && was.reason === 'max-rollback-depth-exceeded')
             await this.resetRollbackGuardState();
         this._halted = null;
@@ -5569,20 +5669,35 @@ class ClientSync {
         return was;
     }
 
-    // A max-depth halt refused a source-reported reorg and left the orphaned blocks
-    // committed. Clearing it accepts that reorg, so the refused rewind runs now, under
-    // the reset guard and the configured depth. Without it the replica resumes on the
-    // orphaned tip: those blocks re-verify against their own stored hashes, and the
-    // catch-up window from the source's chain is stitched onto the fork (or collides on
-    // the fork's rows forever) while the replica reports healthy. A rewind the depth
-    // limit still refuses halts again with the same reason.
+    // Keep the durable marker through the rewind and post-rewind tip read; preserve any
+    // halt the rewind installs, including a renewed max-depth refusal.
     async rewindRefusedReorgAfterClear(blockIndex){
         if(!Number.isSafeInteger(blockIndex) || blockIndex < 0) return;
         getLogger().warn('Re-running the reorg to block ' + blockIndex + ' that the cleared ' +
             'max-rollback-depth-exceeded halt refused for ' + this.replicaLabel());
-        try { await this.handleReorg({ block_index: blockIndex }); } catch(e){
+        try {
+            await this.handleReorg({ block_index: blockIndex });
+        } catch(e){
             getLogger().error(util.format('Rewind after the max-rollback-depth-exceeded clear failed:', e));
+            if(!this.isHalted()) await this.haltForReorgRollbackFailure({ block_index: blockIndex }, e);
+            return;
         }
+        if(this.isHalted()) return;
+        let tip;
+        try {
+            tip = await this.db.getLastBlock(null, { rethrow: true });
+        } catch(e){
+            if(!this.isHalted()) await this.haltForReorgRollbackFailure({ block_index: blockIndex }, e);
+            return;
+        }
+        if(tip !== null && Number(tip) >= blockIndex){
+            const e = new Error('pending rewind left the replica at block ' + tip);
+            if(!this.isHalted()) await this.haltForReorgRollbackFailure({ block_index: blockIndex }, e);
+            return;
+        }
+        if(!await this.clearPendingRewind())
+            getLogger().error('Could not remove the ' + this.pendingRewindKey() + ' record for ' +
+                this.replicaLabel() + '; the next start rechecks the completed rewind');
     }
 
     carryUnverifiedRoots(event){
@@ -6406,7 +6521,12 @@ class ClientSync {
         // Stop at a checkpoint past the replica tip, since it is not recomputed here yet
         if(next.block_index > this.lastAppliedBlock)
             return { verdict: 'wait', reason: 'range checkpoint ' + next.block_index + ' is past the replica tip' };
-        // Stop at a pre-commitment checkpoint: rootless, or its roots are outside the signed bytes
+        // Classify an active but structurally rootless checkpoint before signer verification.
+        if(checkpointVerifier.commitmentMissing(next))
+            return { verdict: 'wait', reason: 'range checkpoint ' + next.block_index + ' (seq ' +
+                next.checkpoint_seq + ', snapshot_block ' + next.snapshot_block +
+                ') is ROOTLESS at or above the checkpoint-commitment flag day; source may be withholding anchorable checkpoints' };
+        // Stop at a pre-commitment checkpoint whose roots are outside the signed bytes.
         if(next.state_root == null || !checkpointVerifier.commitmentActive(next))
             return { verdict: 'wait', reason: 'pre-commitment checkpoint ' + next.block_index +
                 ' in range (roots not signed)' };

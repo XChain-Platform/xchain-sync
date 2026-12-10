@@ -98,6 +98,42 @@ function registerFullSnapshotCases1(){
     });
 }
 
+function registerBalanceGeneratedColumnCases(){
+    it('omits balances.amount_num when applying a full snapshot', async function(){
+        await applier.applyFullSnapshot({
+            schema_version: SCHEMA_VERSION.indexer,
+            block_height: 10,
+            tables: {
+                balances: [{ address_id: 1, tick_id: 2, amount: '3.5', amount_num: '3.500000000000000000' }]
+            }
+        });
+
+        let insert = db.doQuery.getCalls().find(c => /^INSERT INTO `balances`/.test(c.args[0]));
+        assert.ok(insert, 'the balances row must be inserted');
+        assert.ok(insert.args[0].includes('`address_id`, `tick_id`, `amount`'),
+            'all base balance columns must be written');
+        assert.ok(!insert.args[0].includes('`amount_num`'),
+            'the database-generated amount_num column must not be named');
+        assert.deepStrictEqual(insert.args[1], [1, 2, '3.5'],
+            'the generated value must not be bound as an insert argument');
+    });
+    it('applies an older balances payload that has no amount_num column', async function(){
+        await applier.applyFullSnapshot({
+            schema_version: SCHEMA_VERSION.indexer,
+            block_height: 10,
+            tables: {
+                balances: [{ address_id: 1, tick_id: 2, amount: '3.5' }]
+            }
+        });
+
+        let insert = db.doQuery.getCalls().find(c => /^INSERT INTO `balances`/.test(c.args[0]));
+        assert.ok(insert, 'the older balances row must be inserted');
+        assert.ok(insert.args[0].includes('`address_id`, `tick_id`, `amount`'),
+            'the older payload must still write every base balance column');
+        assert.deepStrictEqual(insert.args[1], [1, 2, '3.5']);
+    });
+}
+
 function registerFullSnapshotAllocatorCases(){
     it('resets validator_rewards AUTO_INCREMENT only after the snapshot commits', async function(){
         db.doQuery.withArgs(sinon.match(/^SELECT COALESCE\(MAX\(id\)/)).resolves([{ next_id: '3' }]);
@@ -323,6 +359,7 @@ describe('ClientApplier', function(){
 
     describe('applyFullSnapshot', function(){
         registerFullSnapshotCases1();
+        registerBalanceGeneratedColumnCases();
         registerFullSnapshotAllocatorCases();
         registerFullSnapshotRepairCase();
         registerFullSnapshotCases2();

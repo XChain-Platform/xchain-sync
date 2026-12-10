@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-10
+
+### Fixed
+
+- Rootless active rotations wait before signer lookup, and sync metadata repair persists pending ranges and refuses writes while a replica is halted.
+
 ## [1.0.0] - 2026-12-05
 
 ### Added

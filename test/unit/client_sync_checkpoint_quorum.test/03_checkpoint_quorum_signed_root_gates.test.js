@@ -132,6 +132,50 @@ describe('ClientSync: checkpoint anchor ignores roots below the commitment flag 
     });
 });
 
+describe('ClientSync: a rootless rotation step at or above the flag day waits @regression', function(){
+    registerHooks();
+
+    it('waits on every commitment-missing rotation shape before computing its signer set', async function(){
+        const signer = makeSigner();
+        const shapes = [
+            cp => { cp.state_root = ''; },
+            cp => { delete cp.block_merkle_root; },
+            cp => { delete cp.state_root_version; },
+            cp => { delete cp.block_merkle_version; }
+        ];
+
+        for(const mutate of shapes){
+            const sync = makeSync('BTC', 'regtest');
+            const next = signedCpAt(signer, { block_index: 100, snapshot_block: 90,
+                state_root: 'd4'.repeat(32) });
+            mutate(next);
+            assert.strictEqual(checkpoint.commitmentActive(next), true,
+                'fixture must sit at an active commitment height');
+            db.getStakeWeightsByCapabilityAsOf.resetHistory();
+
+            const stop = await sync.attestRotationStep(next, { block_index: 100 });
+
+            assert.strictEqual(stop.verdict, 'wait');
+            assert.match(stop.reason, /ROOTLESS/);
+            assert.strictEqual(db.getStakeWeightsByCapabilityAsOf.called, false);
+        }
+    });
+
+    it('does not classify zero-valued commitment versions as missing', async function(){
+        const sync = makeSync('BTC', 'regtest'), signer = makeSigner();
+        const next = signedCpAt(signer, { block_index: 100, snapshot_block: 90,
+            state_root: 'd4'.repeat(32) });
+        next.state_root_version = 0;
+        next.block_merkle_version = 0;
+
+        const stop = await sync.attestRotationStep(next, { block_index: 100 });
+
+        assert.strictEqual(checkpoint.commitmentMissing(next), false);
+        assert.strictEqual(stop.verdict, 'divergence');
+        assert.strictEqual(db.getStakeWeightsByCapabilityAsOf.called, true);
+    });
+});
+
 describe('ClientSync: a signed block_merkle_root needs a local value to match @regression', function(){
     registerHooks();
 

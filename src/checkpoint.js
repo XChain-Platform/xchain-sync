@@ -51,7 +51,7 @@ const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 //   2. At the commitment gate, when all four fields exist:
 //      |STATE_ROOT|STATE_ROOT_VERSION|BLOCK_MERKLE_ROOT|BLOCK_MERKLE_VERSION
 //   3. At the supersede gate: |SUPERSEDE|SUPERSEDES_FROM|RULES_DIGEST when both fields exist.
-//   4. For fold_archive: |MATCH_BATCH_SEQ|MATCH_COUNT|BATCH_CRC32|TOTAL_CHUNKS.
+//   4. For fold_archive: |MATCH_BATCH_SEQ|MATCH_COUNT|BATCH_CRC32|TOTAL_CHUNKS, then |BODY_SHA256 when present.
 //      Hub producers reject a fold archive carrying supersession fields.
 //   5. At the EQUIV gate, wrap as EQUIV|XCHECKPOINT|ROUND_ID|0||RAW, where ROUND_ID is
 //      CHAIN|NETWORK|BLOCK_INDEX|CHECKPOINT_SEQ plus |MATCH_BATCH_SEQ for fold_archive.
@@ -81,9 +81,11 @@ function canonicalCheckpoint(cp){
     // An ANCHOR v3 wrapper section is signed over its folded archive as well (the hub's
     // foldArchiveCanonical): the batch fields follow the roots and the round id gains the seq.
     const fold = cp.fold_archive;
-    if (fold != null)
+    if (fold != null){
         raw += '|' + [String(fold.match_batch_seq), String(fold.match_count),
                       String(fold.batch_crc32).toLowerCase(), String(fold.total_chunks)].join('|');
+        if (fold.body_sha256 != null) raw += '|' + String(fold.body_sha256).toLowerCase();
+    }
     // At/above the EQUIV flag-day (gated on the BTC snapshot_block + network) the v0
     // canonical is wrapped in the uniform header (TAG=XCHECKPOINT, v0 ROUND_ID, VIEW=0);
     // below it the bare bytes (must byte-match the hub + indexer).
@@ -149,6 +151,21 @@ function isWeightedEntry(v){
     return Number.isFinite(w) && w >= 0;
 }
 
+function collectValidSigners(canonical, sigs, qualified){
+    let seen = new Set(), validSigners = [];
+    for (let s of sigs){
+        let pk  = String(s && s.pubkey || '').toLowerCase();
+        let sig = String(s && s.sig || '');
+        if (!pk || seen.has(pk) || !qualified.has(pk)) continue;
+        // Only mark a pubkey "seen" once its signature actually verifies. Marking on
+        // first encounter would let a garbage-then-valid pair of entries for the same
+        // qualified validator suppress the real signature (order-dependent quorum
+        // under-count), which fails a legitimately-quorate checkpoint closed.
+        if (verifySignature(canonical, sig, pk)){ seen.add(pk); validSigners.push(pk); }
+    }
+    return validSigners;
+}
+
 // Verify a checkpoint against the `oracle_publish` set qualified at its snapshot_block
 // (typically the explorer verify endpoint's `validators`, or an independently fetched
 // set). Each validator entry is either a bare 64-hex pubkey, in the legacy count regime,
@@ -189,17 +206,8 @@ function verifyCheckpoint(checkpoint, validators){
     }
     if (!Array.isArray(sigs)) sigs = [];
 
-    let validSigs = 0, seen = new Set(), validSigners = [];
-    for (let s of sigs){
-        let pk  = String(s && s.pubkey || '').toLowerCase();
-        let sig = String(s && s.sig || '');
-        if (!pk || seen.has(pk) || !qualified.has(pk)) continue;
-        // Only mark a pubkey "seen" once its signature actually verifies. Marking on
-        // first encounter would let a garbage-then-valid pair of entries for the same
-        // qualified validator suppress the real signature (order-dependent quorum
-        // under-count), which fails a legitimately-quorate checkpoint closed.
-        if (verifySignature(canonical, sig, pk)){ seen.add(pk); validSigs++; validSigners.push(pk); }
-    }
+    let validSigners = collectValidSigners(canonical, sigs, qualified);
+    let validSigs = validSigners.length;
 
     let valid;
     if (weighted){

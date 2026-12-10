@@ -45,6 +45,18 @@ function applyDeclared(src, pairs, from){
 }
 
 describe('state-root assembly twins: identical functions @regression', function(){
+    it('block_node_store is byte-identical except for the merkle require path', function(){
+        const pair = loadPair(this, 'src/state_commitment/block_node_store.js',
+            'src/state_commitment/block_node_store.js');
+        if(!pair) return;
+        const from = 'xchain-indexer/src/state_commitment/block_node_store.js';
+        const idx = applyDeclared(pair.indexer,
+            [["const M = require('../consensus/merkle.js');", "const M = require('../merkle.js');"]], from);
+        assert.strictEqual(pair.sync, idx,
+            'block_node_store.js drifted beyond its declared merkle require path difference. ' +
+            'Port the indexer change or update the declared difference in the ' + HEADER + ' header');
+    });
+
     it('assembleStateRoot and extraSubRootColumn are identical to indexer state_root.js', function(){
         const pair = loadPair(this, 'src/state_commitment/index.js', 'src/state_commitment/state_root.js');
         if(!pair) return;
@@ -60,7 +72,7 @@ describe('state-root assembly twins: identical functions @regression', function(
     it('reservedSubRootCandidates is identical to indexer state_commitment/index.js', function(){
         const pair = loadPair(this, 'src/state_commitment/index.js', 'src/state_commitment/index.js');
         if(!pair) return;
-        const sig = /async function reservedSubRootCandidates\(db, chain, network, blockIndex\)\{/;
+        const sig = /async function reservedSubRootCandidates\(db, chain, network, blockIndex, smt\)\{/;
         assert.strictEqual(normalize(extractFunction(pair.sync, sig, HEADER)),
             normalize(extractFunction(pair.indexer, sig, 'xchain-indexer/src/state_commitment/index.js')),
             'reservedSubRootCandidates differs between xchain-sync and xchain-indexer. Port the ' +
@@ -70,7 +82,7 @@ describe('state-root assembly twins: identical functions @regression', function(
     it('shadowSubRoots is identical to indexer state_commitment/index.js', function(){
         const pair = loadPair(this, 'src/state_commitment/index.js', 'src/state_commitment/index.js');
         if(!pair) return;
-        const sig = /async function shadowSubRoots\(db, chain, network, blockIndex\)\{/;
+        const sig = /async function shadowSubRoots\(db, chain, network, blockIndex, smt\)\{/;
         assert.strictEqual(normalize(extractFunction(pair.sync, sig, HEADER)),
             normalize(extractFunction(pair.indexer, sig, 'xchain-indexer/src/state_commitment/index.js')),
             'shadowSubRoots differs between xchain-sync and xchain-indexer. Port the ' +
@@ -110,13 +122,15 @@ describe('state-root assembly twins: buildFullBalancesRoot @regression', functio
             normalize(extractFunction(pair.indexer,
                 /async function buildFullBalancesRootWith\(smt, db, chain, network, blockIndex, opts\)\{/, from)),
             [['async function buildFullBalancesRootWith(smt, db, chain, network, blockIndex, opts){',
-              'async function buildFullBalancesRoot(db, chain, network, blockIndex, opts){ ' +
-              'const smt = new PersistentSMT(new DbNodeStore(db));'],
+              'async function buildFullBalancesRoot(db, chain, network, blockIndex, opts, smt){ ' +
+              'const tree = smt || new PersistentSMT(new DbNodeStore(db));'],
              ['LEDGER.getNonzeroNetBalances(db)', m[1]],
-             ['leafOrNull(r.net)', '_leafOrNull(r.net)']],
+             ['leafOrNull(r.net)', '_leafOrNull(r.net)'],
+             ['applySmtUpdates(smt, root, updates)', 'applySmtUpdates(tree, root, updates)'],
+             ['applySmtUpdates(smt, root, updates)', 'applySmtUpdates(tree, root, updates)']],
             from);
         assert.strictEqual(normalize(extractFunction(pair.sync,
-            /async function buildFullBalancesRoot\(db, chain, network, blockIndex, opts\)\{/, HEADER)), idx,
+            /async function buildFullBalancesRoot\(db, chain, network, blockIndex, opts, smt\)\{/, HEADER)), idx,
             'buildFullBalancesRoot differs by more than the declared inlined ledger read. Port the ' +
             'change, or extend the root-neutral differences in the ' + HEADER + ' header');
     });
@@ -258,8 +272,10 @@ function gateOf(fn, from){
     const rest = fn.slice(m.index);
     const ret = rest.match(/return \{ ([^}]*)\}/);
     assert.ok(ret, 'no return after the gate in ' + from + rerun);
-    assert.ok(rest.slice(0, ret.index).includes('await buildFullBalancesRoot(db, chain, network, blockIndex)'),
-        'the gate branch in ' + from + ' no longer calls buildFullBalancesRoot(db, chain, network, blockIndex)' + rerun);
+    assert.ok(rest.slice(0, ret.index).includes(
+        'await buildFullBalancesRoot(db, chain, network, blockIndex, undefined, smt)'),
+        'the gate branch in ' + from + ' no longer calls ' +
+        'buildFullBalancesRoot(db, chain, network, blockIndex, undefined, smt)' + rerun);
     assert.ok(/balancesRoot,? /.test(ret[1]) && ret[1].includes('shadowBalanceUpdates: null'),
         'the gate branch in ' + from + ' no longer returns the full-built root with a null shadow' + rerun);
     return disjuncts;

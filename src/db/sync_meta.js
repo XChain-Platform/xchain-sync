@@ -26,7 +26,144 @@
 const util = require('node:util');
 const { getLogger } = require('../observability');
 const logger = getLogger();
+
+// Ending the session is what frees its advisory lock.
+async function endLockSession(conn){
+    try {
+        await conn.end();
+    } catch(e){
+        try { conn.destroy(); } catch(destroyErr){ /* already gone */ }
+    }
+}
+
+// A fresh session holding the named lock, or null when another session holds it.
+// A fault or a NULL answer (the lock call itself failed) rejects.
+async function takeLockSession(db, name){
+    const conn = await db.openDedicatedConnection();
+    let got;
+    try {
+        const rows = await conn.query('SELECT GET_LOCK(?, 0) AS got', [name]);
+        got = rows && rows[0] ? rows[0].got : null;
+    } catch(e){
+        await endLockSession(conn);
+        throw e;
+    }
+    if(got === null || got === undefined){
+        await endLockSession(conn);
+        throw new Error('GET_LOCK returned no answer for ' + name);
+    }
+    if(Number(got) === 1) return conn;
+    await endLockSession(conn);
+    return null;
+}
+
+// An idle session would meet wait_timeout and drop the lock, so the keepalive
+// touches it; a session that lost the lock (a server restart, a dropped link)
+// is replaced by a fresh one.
+async function keepWriterLock(db, lock){
+    let held = false;
+    if(lock.conn){
+        try {
+            const rows = await lock.conn.query('SELECT IS_USED_LOCK(?) = CONNECTION_ID() AS held', [lock.name]);
+            held = !!(rows && rows[0] && Number(rows[0].held) === 1);
+        } catch(e){ held = false; }
+        if(held) return;
+        await endLockSession(lock.conn);
+        lock.conn = null;
+    }
+    const conn = await takeLockSession(db, lock.name);
+    if(db.writerLock !== lock){
+        if(conn) await endLockSession(conn);
+        return;
+    }
+    lock.conn = conn;
+    if(conn){
+        lock.warned = false;
+    } else if(!lock.warned){
+        lock.warned = true;
+        logger.error('Replica writer lock ' + lock.name + ' is not held and another session holds it now');
+    }
+}
+
+// Ticks keepWriterLock until the lock is released, one tick at a time so a slow take
+// cannot open a second session. A failing tick is logged once per run of failures,
+// since an unsupported lock call fails on every tick.
+function startKeepalive(db, lock, keepaliveMs){
+    lock.timer = setInterval(() => {
+        if(lock.busy) return;
+        lock.busy = true;
+        keepWriterLock(db, lock).catch(e => {
+            if(lock.warned) return;
+            lock.warned = true;
+            logger.error(util.format('Replica writer lock keepalive failed for ' + lock.name + ':', e));
+        }).finally(() => { lock.busy = false; });
+    }, keepaliveMs);
+    lock.timer.unref();
+}
+
 module.exports = {
+
+    // --- Replica writer identity ---------------------------------------------
+    // A client's sync_state marker and advisory lock let a reset tell its replica
+    // from a source database and see a running writer.
+
+    // The writer marker and this server's server_id in one strict read. The caller
+    // checks that sync_state exists first, so a read on a source creates nothing.
+    async readReplicaWriterMarker(key){
+        const rows = await this.doQueryStrict(
+            'SELECT (SELECT state_value FROM sync_state WHERE state_key=?) AS marker, @@server_id AS server_id',
+            [key]
+        );
+        if(!rows || !rows[0]) throw new Error('replica writer marker read returned no row');
+        const marker = rows[0].marker;
+        return { marker: marker === null || marker === undefined ? null : String(marker), serverId: String(rows[0].server_id) };
+    },
+
+    // Strict upsert with no table ensure, because a CREATE inside the reset's
+    // transaction would commit it early.
+    async writeReplicaWriterMarker(key, value){
+        await this.doQueryStrict(
+            'INSERT INTO sync_state (state_key, state_value) VALUES (?, ?) ' +
+            'ON DUPLICATE KEY UPDATE state_value=VALUES(state_value), updated_at=CURRENT_TIMESTAMP',
+            [key, value]
+        );
+    },
+
+    // Hold the named lock until releaseWriterLock() or close(). Resolves false when
+    // another session holds it. keepaliveMs > 0 starts the keepalive.
+    async holdWriterLock(name, keepaliveMs){
+        if(this.writerLock) return this.writerLock.name === name;
+        const conn = await takeLockSession(this, name);
+        if(!conn) return false;
+        const lock = { name, conn, timer: null, warned: false };
+        this.writerLock = lock;
+        if(keepaliveMs > 0) startKeepalive(this, lock, keepaliveMs);
+        return true;
+    },
+
+    // After a faulted first take: record the lock unheld and let the keepalive keep
+    // trying to take it, so one transient fault does not leave the writer unguarded.
+    pursueWriterLock(name, keepaliveMs){
+        if(this.writerLock) return;
+        const lock = { name, conn: null, timer: null, warned: false };
+        this.writerLock = lock;
+        startKeepalive(this, lock, keepaliveMs);
+    },
+
+    async releaseWriterLock(){
+        const lock = this.writerLock;
+        if(!lock) return;
+        this.writerLock = null;
+        if(lock.timer) clearInterval(lock.timer);
+        if(lock.conn) await endLockSession(lock.conn);
+    },
+
+    // The connection id holding the lock, or null; a read-only probe for the dry run.
+    async writerLockHolder(name){
+        const rows = await this.doQueryStrict('SELECT IS_USED_LOCK(?) AS holder', [name]);
+        const holder = rows && rows[0] ? rows[0].holder : null;
+        return holder === null || holder === undefined ? null : String(holder);
+    },
 
     // Durable client state is reconciled through the dated migration on demand.
     // A strict failure leaves the table unmarked so the next call can retry.

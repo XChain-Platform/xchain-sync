@@ -23,6 +23,14 @@ ALTER TABLE `polls` ADD INDEX `callback_due_block` (callback_due_block);
 ALTER TABLE `anchor_actions` ADD INDEX `idx_anchor_block_doge` (block_index_doge);
 -- migration-key: state-checkpoints-idx-chain-block
 ALTER TABLE `state_checkpoints` ADD INDEX `idx_chain_block` (chain, network, block_index);
+-- migration-key: blocks-block-time
+ALTER TABLE `blocks` ADD INDEX `block_time` (block_time, block_index);
+-- migration-key: contracts-block-index
+ALTER TABLE `contracts` ADD INDEX `block_index` (block_index);
+-- migration-key: contract-executions-gas-used
+ALTER TABLE `contract_executions` ADD INDEX `gas_used` (gas_used, action_index);
+-- migration-key: contract-executions-method-name
+ALTER TABLE `contract_executions` ADD INDEX `method_name` (method_name(191), action_index);
 -- migration-key: attests-drop-request-id-version
 ALTER TABLE `attests` DROP INDEX `request_id_version`;
 -- migration-key: attests-request-id-version

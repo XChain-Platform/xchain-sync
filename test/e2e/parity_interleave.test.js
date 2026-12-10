@@ -260,6 +260,8 @@ describe('E2E: Interleaved disconnect/reorg/restart parity (property)', function
             await waitForReplicaBlock(replicaDb, tip, 30000);
         }
 
+        // Settle the source log too (a catch-up snapshot fills sync_meta above its recorded tip).
+        await server.pollUntil(tip);
         await waitForQuiesce();
         try {
             await assertReplicaByteIdentical(sourceDb, replicaDb);

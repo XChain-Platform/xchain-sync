@@ -24,6 +24,7 @@ const {
     indexerFullDumpSet,
 } = require('../../src/server/snapshot_builder/table_sets');
 const Utility = require('../../src/util');
+const envConfig = require('../../src/config');
 
 const {
     OPERATOR_LOCAL_TABLES,
@@ -159,6 +160,9 @@ describe('replica-owned migration ledger classification', function(){
 });
 
 describe('source-unstreamed table set', function(){
+    beforeEach(function(){ sinon.stub(envConfig, 'statsReadModelEnabledFromEnv').returns(false); });
+    afterEach(function(){ sinon.restore(); });
+
     it('declares merkle_reorgs as its only member, apart from the operator-local set', function(){
         assert.deepStrictEqual([...SOURCE_UNSTREAMED_TABLES], ['merkle_reorgs'],
             'a new member is a deliberate classification recorded beside merkle_reorgs');

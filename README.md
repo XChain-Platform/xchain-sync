@@ -4,8 +4,8 @@
 # XChain Sync
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version">
-  <img src="https://img.shields.io/badge/tests-4%2C463%2B%20passing-brightgreen" alt="Tests">
+  <img src="https://img.shields.io/badge/version-1.0.2-blue" alt="Version">
+  <img src="https://img.shields.io/badge/tests-4%2C584%2B%20passing-brightgreen" alt="Tests">
   <img src="https://img.shields.io/badge/node-%3E%3D22-green" alt="Node">
   <img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue" alt="License">
 </p>
@@ -143,17 +143,30 @@ Start the service:
 npm run api
 ```
 
+To reset replica data after an upstream indexer or decoder is rebuilt, stop the
+sync service and run `npm run reset-replica -- --network <name> --chain <BTC|LTC|DOGE|all>`.
+The command defaults to all chains and prints per-table row counts without changing
+the databases; add `--yes` to clear the selected replica tables and resume state in
+one transaction per database. It uses the configured replica credentials and never
+selects databases belonging to another network. `--yes` refuses, with nothing
+deleted on any selected database, when a target carries no writer marker from a
+sync client of this version on that server (a source database, or a replica another
+writer maintains), or while a sync client holds the replica's writer lock. A replica
+needs one start of this version's sync client before `--yes` accepts it, and a
+server-mode sync serving the replica should be stopped as well, since it takes no lock.
+
 ## Scripts
 
 | Command | Description |
 |---|---|
 | `npm run api` | Start the sync service |
+| `npm run reset-replica -- --network <name> [--chain <BTC\|LTC\|DOGE\|all>] [--yes]` | Preview or confirm a network-scoped replica reset |
 | `bin/run-db-tiers.sh` | Run the DB-backed tiers against a throwaway MariaDB it starts and drops |
-| `npm test` | Run unit tests (3,919 tests) |
+| `npm test` | Run unit tests (4,040 tests) |
 | `npm run ci` | Unit tests plus the security tier, exits on completion |
 | `npm run coverage` | Unit tests under `c8` coverage instrumentation |
 | `npm run test:boundary` | Boundary condition tests (consensus constants, 7 tests) |
-| `npm run test:regression` | Unit tests tagged `@regression` (1,344 tests) |
+| `npm run test:regression` | Unit tests tagged `@regression` (1,375 tests) |
 | `npm run test:smoke` | Smoke tests (server + client startup, config loading, 17 tests) |
 | `npm run test:integration` | Integration tests (requires MariaDB + running indexer, 147 tests) |
 | `npm run test:e2e` | End-to-end tests (full server/client lifecycle, 77 tests) |
