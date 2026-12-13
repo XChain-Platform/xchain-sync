@@ -19,10 +19,20 @@ const Utility = require('../../../src/util');
 
 const TEN_MINUTES = 10 * 60 * 1000;
 
+// The unit suite shares one process, and a retry loop another file leaves behind can
+// log through the same console while this test's fake clock runs. A network name no
+// other suite uses lets the assertions read only this poller's lines.
+const NETWORK = 'throttle-probe';
+
+function ownLines(spy){
+    const tag = 'bitcoin/' + NETWORK + '/indexer ';
+    return spy.getCalls().map(c => String(c.args[0])).filter(m => m.includes(tag));
+}
+
 function makePoller(){
     const poller = Object.create(ServerPoller.prototype);
     Object.assign(poller, {
-        chain: 'bitcoin', network: 'mainnet', dbType: 'indexer',
+        chain: 'bitcoin', network: NETWORK, dbType: 'indexer',
         config: { BLOCK_POLL_INTERVAL: 3000 }, util: new Utility(),
         pollErrorCount: 0, pollErrorLoggedAt: 0, running: true
     });
@@ -48,15 +58,15 @@ describe('ServerPoller error log throttle @regression', function(){
         await clock.tickAsync(TEN_MINUTES);
         assert.ok(poller.poll.callCount >= 195, 'still polls every 3s: ' + poller.poll.callCount);
         assert.strictEqual(poller.pollErrorCount, poller.poll.callCount, '/health sees every consecutive error');
-        const errors = console.error.callCount;
-        assert.ok(errors >= 1 && errors <= 3, errors + ' error lines in 10 minutes');
-        assert.match(String(console.error.firstCall.args[0]), /consecutive errors: 1;/);
+        const errors = ownLines(console.error);
+        assert.ok(errors.length >= 1 && errors.length <= 3, errors.length + ' error lines in 10 minutes');
+        assert.match(errors[0], /consecutive errors: 1;/);
 
         up = true;
         await clock.tickAsync(3000);
         assert.strictEqual(poller.pollErrorCount, 0);
-        assert.ok(console.log.getCalls().some(c => /recovered after \d+ consecutive error/.test(c.args[0])));
-        assert.ok(console.error.callCount + console.warn.callCount + console.log.callCount < 50);
+        assert.ok(ownLines(console.log).some(m => /recovered after \d+ consecutive error/.test(m)));
+        assert.ok(ownLines(console.error).length + ownLines(console.warn).length + ownLines(console.log).length < 50);
 
         poller.running = false;
         await clock.tickAsync(3000);

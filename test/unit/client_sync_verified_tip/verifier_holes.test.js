@@ -52,6 +52,7 @@ describe('ClientSync: a state-hash halt whose sync_halt write fails, then restar
         r2.running = false;
         assert.strictEqual(await r2.resolveStartupHalt(), 'continue');
         await r2.synchronizeStoredReplica();
+        r2.cancelHaltPersistRetry();                                                      // the halt rewrite still fails; no retry outlives the test
         assert.ok(r2.isHalted() || !r2.incrementalCatchUp.called,
             'restart resumed past the state_hash divergence at 200: marker=' + c.state.get(KEY) +
             ' catch-up from ' + (r2.incrementalCatchUp.firstCall && r2.incrementalCatchUp.firstCall.args[0]));

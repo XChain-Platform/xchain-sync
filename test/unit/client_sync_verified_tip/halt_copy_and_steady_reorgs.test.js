@@ -59,6 +59,7 @@ describe('ClientSync: the halt_pending copy across restarts @regression', functi
         let r = restartOver(c);
         assert.strictEqual(await r.resolveStartupHalt(), 'continue');
         await r.synchronizeStoredReplica();
+        r.cancelHaltPersistRetry();                                // the halt rewrite still fails; no retry outlives the test
         assert.ok(r.isHalted() || !r.incrementalCatchUp.called,
             'a read fault on halt_pending resumed past the no-source-quorum halt; catch-up from ' +
             (r.incrementalCatchUp.firstCall && r.incrementalCatchUp.firstCall.args[0]));
