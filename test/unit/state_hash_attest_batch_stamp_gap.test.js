@@ -77,8 +77,8 @@ describe('state_hash attest_batch_head class, follower twin @regression', functi
 
     it('gate: regtest and mainnet armed from genesis, testnet armed by the v0.23.0 cut, unknown network off', function(){
         assert.strictEqual(isAttestBatchHeadStateHashActive(1, 'regtest', 'DOGE'), true);
-        assert.strictEqual(isAttestBatchHeadStateHashActive(6318999, 'mainnet', 'DOGE'), false);
-        assert.strictEqual(isAttestBatchHeadStateHashActive(6319000, 'mainnet', 'DOGE'), true);
+        assert.strictEqual(isAttestBatchHeadStateHashActive(6498500, 'mainnet', 'DOGE'), false);
+        assert.strictEqual(isAttestBatchHeadStateHashActive(6498501, 'mainnet', 'DOGE'), true);
         assert.strictEqual(isAttestBatchHeadStateHashActive(999999999, 'testnet', 'DOGE'), true);
         assert.strictEqual(isAttestBatchHeadStateHashActive(1, 'testnet', 'DOGE'), false);
         assert.strictEqual(isAttestBatchHeadStateHashActive(999999999, 'mainnet', null), false);
