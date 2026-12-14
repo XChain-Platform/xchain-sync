@@ -70,7 +70,8 @@ describe('ClientSync: misc branch coverage', function(){
         sinon.stub(console, 'log');
         sinon.stub(console, 'error');
     });
-    afterEach(function(){ sinon.restore(); });
+    // A failed halt write arms a real retry timer that would outlive this file.
+    afterEach(function(){ if(sync) sync.cancelHaltPersistRetry(); sinon.restore(); });
 
     it('haltOnDivergence: uses defaults when mismatches/sources are falsy', async function(){
         ({ sync, db } = makeSync());
