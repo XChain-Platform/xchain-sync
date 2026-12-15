@@ -48,8 +48,8 @@
   "armed_map_rows": 42,
   "carrier_logic_digest": "a7ba304796d036bfdbb9b001c9478ad38ae86822f6716be14f25a1b17203544b",
   "vendoredCoins": {
-    "src/coins/BTC.js": "f6041c50e595be79a986c4c4f88b48f2b79273342ccfaccc8b0355f456bb026e",
-    "src/coins/DOGE.js": "0669caf026c217bb8d9d49d2197056b97fe775cb464e61f06371851c110aacde",
+    "src/coins/BTC.js": "2aa459d7c53c5ad6338e3767da80333bfad3969d8ee6a62e750b5a3deee51ae6",
+    "src/coins/DOGE.js": "f6fed9d7d2b05504d8202c03daa0dd8f8959015279ba60b37e02b19841f09711",
     "src/coins/LTC.js": "6155195bfa5fdfeab77dec3802ce67b5cc47a77695e81a4a5545d980e4c421dd",
     "src/coins/consensus_pin.js": "595b4b8a7b4c69f13f43ed46ba467facd9ae237d3c347f0d10bbff8ae2d4217c",
     "src/coins/index.js": "c76c079e3c0e2793f57120c5450ca3a6b7050cd4d4373c207fc9655715c092dc"
