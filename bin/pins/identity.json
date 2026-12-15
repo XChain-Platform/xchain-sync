@@ -1,5 +1,5 @@
 {
-  "armed_map_fingerprint": "5e73754dab2ff8e8a9f36b3caf1135e51d470ff7672edcd694a03f74e853125a",
+  "armed_map_fingerprint": "0bf278f8cd25187fefbdf1ee4f892fe2ba8e930852261b76109495446c5af86d",
   "armed_map_fingerprint_version": 2,
   "armedMapRows": {
     "archive_rollback_author_scope_activation.ARCHIVE_AUTHOR_SCOPE_JOIN_SQL": "c8b6c1753f86fb65689fbc5d72f001e9467d5553a91895a21c9cf48d643e8895",
@@ -24,7 +24,7 @@
     "stateHash.ARCHIVE_HEAD_VERSIONS": "080a9ed428559ef602668b4c00f114f1a11c3f6b02a435f0bdc154578e4d7f22",
     "stateHash.ARCHIVE_HEAD_VERSIONS_SQL": "7efd9392082cb24c1ea46ff5fde1b373a4655db2fc638b7e0a462199ab6a342c",
     "stateHash.ARCHIVE_INVALID_HEIGHT_KEY_ACTIVATION": "98689bd20044b78aeda9b349cfbeeb22520bb0d0eff99cf9f4d39e35ff70b600",
-    "stateHash.ATTEST_BATCH_HEAD_STATE_HASH_ACTIVATION": "463305ec546a9aa22ab6278a988b3a82bf691cfdb3ca05da34b6dabb27e17fe3",
+    "stateHash.ATTEST_BATCH_HEAD_STATE_HASH_ACTIVATION": "931fe68529c86194284dbbd8c9e39f92d065542bd034877e0834290e1335bcf3",
     "stateHash.BET_STATUS_STATE_HASH_ACTIVATION": "7bf25fc0105a5383368fd76a02d88b7483843de2bf7a9cf35b5fa449f7944503",
     "stateHash.COOLDOWN_TABLES": "b10e8cc6df5a6ca50fbc831d90fc5a5c0e75cb9f458ad88f26b180122870ee55",
     "stateHash.DEACTIVATION_TABLES": "481c4af051363d168feb5093e3bee56117815b4760e61151a73e18b59443b5f9",
@@ -48,10 +48,10 @@
   "armed_map_rows": 42,
   "carrier_logic_digest": "a7ba304796d036bfdbb9b001c9478ad38ae86822f6716be14f25a1b17203544b",
   "vendoredCoins": {
-    "src/coins/BTC.js": "ec37a13d1be3375c18fb77dd162ddd2047e598410de6c8050c12cff2766bde81",
-    "src/coins/DOGE.js": "29ac02299b0c779f4e3eda579eeaa9f673c454b73cfe9978a35f03f0e9aed33c",
+    "src/coins/BTC.js": "2aa459d7c53c5ad6338e3767da80333bfad3969d8ee6a62e750b5a3deee51ae6",
+    "src/coins/DOGE.js": "f6fed9d7d2b05504d8202c03daa0dd8f8959015279ba60b37e02b19841f09711",
     "src/coins/LTC.js": "6155195bfa5fdfeab77dec3802ce67b5cc47a77695e81a4a5545d980e4c421dd",
-    "src/coins/consensus_pin.js": "81140b9e83f0643dba962ffcfaea842740ba32935e79a021aecc1845db9b1b8d",
+    "src/coins/consensus_pin.js": "595b4b8a7b4c69f13f43ed46ba467facd9ae237d3c347f0d10bbff8ae2d4217c",
     "src/coins/index.js": "c76c079e3c0e2793f57120c5450ca3a6b7050cd4d4373c207fc9655715c092dc"
   }
 }
