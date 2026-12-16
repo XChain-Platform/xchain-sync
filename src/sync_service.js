@@ -267,6 +267,7 @@ class SyncService {
                 db = await this.openServerDatabase(cfg);
             }
 
+            db.config = Object.freeze({ COIN: coinTicker(cfg.coin), NETWORK: cfg.network });
             this.databases.set(key, { db, config: cfg, dbType: cfg.dbType });
             newChains.push({ key, db, config: cfg });
         }
