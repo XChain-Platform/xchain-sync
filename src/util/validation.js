@@ -213,17 +213,32 @@ function consumeColumnAttributes(tokens, state){
     return true;
 }
 
-// Limit generated columns to one copied identifier and a storage mode.
-// Refuse expressions, nested calls and trailing generated-column clauses.
+// Limit generated columns to one copied identifier or one decimal cast and a storage mode.
+// Refuse other expressions, nested calls and trailing generated-column clauses.
 function consumeGeneratedColumn(tokens, state){
     const start = state.i;
     if(!tokens[start + 1] || tokens[start + 1].lower !== 'always' ||
        !tokens[start + 2] || tokens[start + 2].lower !== 'as' ||
-       !tokens[start + 3] || tokens[start + 3].text !== '(' ||
-       !tokens[start + 4] || !/^`?[A-Za-z0-9_]+`?$/.test(tokens[start + 4].text) ||
-       !tokens[start + 5] || tokens[start + 5].text !== ')' ||
-       !tokens[start + 6] || !['virtual', 'stored'].includes(tokens[start + 6].lower)) return false;
-    state.i += 7;
+       !tokens[start + 3] || tokens[start + 3].text !== '(') return false;
+    let storage = start + 6;
+    const copied = tokens[start + 4] && /^`?[A-Za-z0-9_]+`?$/.test(tokens[start + 4].text) &&
+        tokens[start + 5] && tokens[start + 5].text === ')';
+    const decimalCast = tokens[start + 4] && tokens[start + 4].lower === 'cast' &&
+        tokens[start + 5] && tokens[start + 5].text === '(' &&
+        tokens[start + 6] && /^`[A-Za-z0-9_]+`$/.test(tokens[start + 6].text) &&
+        tokens[start + 7] && tokens[start + 7].lower === 'as' &&
+        tokens[start + 8] && tokens[start + 8].lower === 'decimal' &&
+        tokens[start + 9] && tokens[start + 9].text === '(' &&
+        tokens[start + 10] && /^\d+$/.test(tokens[start + 10].text) &&
+        tokens[start + 11] && tokens[start + 11].text === ',' &&
+        tokens[start + 12] && /^\d+$/.test(tokens[start + 12].text) &&
+        tokens[start + 13] && tokens[start + 13].text === ')' &&
+        tokens[start + 14] && tokens[start + 14].text === ')' &&
+        tokens[start + 15] && tokens[start + 15].text === ')';
+    if(decimalCast) storage = start + 16;
+    else if(!copied) return false;
+    if(!tokens[storage] || !['virtual', 'stored'].includes(tokens[storage].lower)) return false;
+    state.i = storage + 1;
     return true;
 }
 
