@@ -42,13 +42,20 @@ function stakeWeightSlashExclusion(keyCol){
                              WHERE cse.signing_pubkey_id = ${keyCol} AND cse.block_index <= ?)`;
 }
 
+function buildStakeWeightFilters(config, blockIndex){
+    return {
+        sourceStakeFilter: launchValidatorSet.sqlFilter(
+            config, blockIndex, 's.signing_pubkey_id', true),
+        stakeKeyFilter: launchValidatorSet.sqlFilter(
+            config, blockIndex, 's2.signing_pubkey_id', true),
+        delegatedKeyFilter: launchValidatorSet.sqlFilter(
+            config, blockIndex, 'd.signing_pubkey_id', true)
+    };
+}
+
 function buildStakeWeightsAsOfQuery(config, valid_id, snapshotBlock, minStake){
-    const sourceStakeFilter = launchValidatorSet.sqlFilter(
-        config, snapshotBlock, 's.signing_pubkey_id', true);
-    const stakeKeyFilter = launchValidatorSet.sqlFilter(
-        config, snapshotBlock, 's2.signing_pubkey_id', true);
-    const delegatedKeyFilter = launchValidatorSet.sqlFilter(
-        config, snapshotBlock, 'd.signing_pubkey_id', true);
+    const { sourceStakeFilter, stakeKeyFilter, delegatedKeyFilter } =
+        buildStakeWeightFilters(config, snapshotBlock);
     let sql = `SELECT ip.pubkey AS pubkey,
                           sa.address AS source,
                           q.total    AS weight
@@ -127,15 +134,8 @@ module.exports = {
         // Permanent disqualification - see _effectiveCapabilitySetSql. Excludes equivocation-
         // slashed keys from the effective-key set (both stake-key and delegated-key branches)
         // so the source-deduped stake-weight tally matches the count-quorum set exactly.
-        const slashExcl = (keyCol) =>
-            `AND NOT EXISTS (SELECT 1 FROM capability_slash_events cse
-                             WHERE cse.signing_pubkey_id = ${keyCol} AND cse.block_index <= ?)`;
-        const sourceStakeFilter = launchValidatorSet.sqlFilter(
-            this.config, blockIndex, 's.signing_pubkey_id', true);
-        const stakeKeyFilter = launchValidatorSet.sqlFilter(
-            this.config, blockIndex, 's2.signing_pubkey_id', true);
-        const delegatedKeyFilter = launchValidatorSet.sqlFilter(
-            this.config, blockIndex, 'd.signing_pubkey_id', true);
+        const { sourceStakeFilter, stakeKeyFilter, delegatedKeyFilter } =
+            buildStakeWeightFilters(this.config, blockIndex);
         let sql = `SELECT ip.pubkey AS pubkey,
                           sa.address AS source,
                           q.total    AS weight
@@ -164,7 +164,7 @@ module.exports = {
                                AND r.status_id = ?
                                AND r.deactivation_block <= ?
                                AND r.action_index > s2.action_index)
-                         ${slashExcl('s2.signing_pubkey_id')}
+                         ${stakeWeightSlashExclusion('s2.signing_pubkey_id')}
                          ${stakeKeyFilter.clause}
                        GROUP BY s2.source_id, s2.signing_pubkey_id
                        UNION
@@ -173,7 +173,7 @@ module.exports = {
                        WHERE d.status_id = ?
                          AND d.activation_block <= ?
                          AND (d.deactivation_block IS NULL OR d.deactivation_block > ?)
-                         ${slashExcl('d.signing_pubkey_id')}
+                         ${stakeWeightSlashExclusion('d.signing_pubkey_id')}
                          ${delegatedKeyFilter.clause}
                    ) ek ON ek.source_id = q.source_id
                    JOIN index_pubkeys ip ON ip.id = ek.pubkey_id`;
