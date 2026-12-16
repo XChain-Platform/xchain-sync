@@ -90,7 +90,7 @@ async function weightSets(db, height){
     };
 }
 
-describe('mainnet launch validator set @regression @tier1', function(){
+describe('mainnet launch validator set activation @regression @tier1', function(){
     it('pins five keys and starts at BTC 980200 only on mainnet', function(){
         assert.strictEqual(launchSet.launchValidatorPubkeys().length, 5);
         assert.strictEqual(launchSet.isLaunchValidatorSetActive({ NETWORK: 'mainnet' }, GENESIS - 1), false);
@@ -107,7 +107,9 @@ describe('mainnet launch validator set @regression @tier1', function(){
             assert.strictEqual(launchSet.isLaunchValidatorSetActive({ NETWORK: 'regtest' }, height), false);
         }
     });
+});
 
+describe('mainnet launch validator set weights @regression @tier1', function(){
     it('excludes a higher-stake outsider from live and historical weights', async function(){
         const sets = await weightSets(makeDb('mainnet'), GENESIS);
         for(const rows of Object.values(sets)){
