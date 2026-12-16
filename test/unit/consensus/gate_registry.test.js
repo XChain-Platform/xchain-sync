@@ -60,12 +60,9 @@ describe('consensus gate registry', function () {
             assert.strictEqual((declaration.match(/\bUNARMED\b/g) || []).length, expected, key);
             assert.doesNotMatch(declaration, /\b9999999999\b/, key);
         }
-        const attestResponse = registry.get('attest_chain_response_activation.ATTEST_CHAIN_RESPONSE_ACTIVATION');
-        assert.strictEqual(attestResponse['BTC:mainnet'], registry.UNARMED);
-        assert.strictEqual(attestResponse['BTC:testnet'], 166300);
-        assert.strictEqual(attestResponse.regtest, 0);
+        const attest = registry.get('attest_chain_response_activation.ATTEST_CHAIN_RESPONSE_ACTIVATION');
+        assert.deepStrictEqual([attest['BTC:mainnet'], attest['BTC:testnet'], attest.regtest], [registry.UNARMED, 166300, 0]);
     });
-
     it('has exactly the manifest row count', function () {
         const expected = new Set(manifest.EXPECTED_KEYS);
         const syncRows = registry.rows().filter(([key]) => expected.has(key));
