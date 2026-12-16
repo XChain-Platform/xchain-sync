@@ -48,6 +48,7 @@ describe('consensus gate registry', function () {
             ['shared_rows_5.js', 'list_share_producer_activation.LIST_SHARE_PRODUCER_ACTIVATION', 0],
             ['shared_rows_5.js', 'list_share_consumer_activation.LIST_SHARE_CONSUMER_ACTIVATION', 1],
             ['shared_rows_5.js', 'list_meta_activation.LIST_META_ACTIVATION', 1],
+            ['shared_rows_5.js', 'attest_chain_response_activation.ATTEST_CHAIN_RESPONSE_ACTIVATION', 3],
         ];
         for (const [part, key, expected] of rows) {
             const source = fs.readFileSync(path.join(PARTS_DIR, part), 'utf8');
@@ -59,6 +60,10 @@ describe('consensus gate registry', function () {
             assert.strictEqual((declaration.match(/\bUNARMED\b/g) || []).length, expected, key);
             assert.doesNotMatch(declaration, /\b9999999999\b/, key);
         }
+        const attestResponse = registry.get('attest_chain_response_activation.ATTEST_CHAIN_RESPONSE_ACTIVATION');
+        assert.strictEqual(attestResponse['BTC:mainnet'], registry.UNARMED);
+        assert.strictEqual(attestResponse['BTC:testnet'], 166300);
+        assert.strictEqual(attestResponse.regtest, 0);
     });
 
     it('has exactly the manifest row count', function () {

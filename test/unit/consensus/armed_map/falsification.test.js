@@ -40,7 +40,7 @@ const INDEXER_CANONICAL_BLOBS = {
     'shared_rows_2.js': 'a122154e5c35f5d0c93a66d0d4fbad4105ffb96a',
     'shared_rows_3.js': '5b175c89a5663d0cba3eea7277efdb3bd5e29455',
     'shared_rows_4.js': 'd93c0a052a855ee5f94218722001767f8e22dbd7',
-    'shared_rows_5.js': '7519609ddccf59db24c24a1fc422e293c9a27540',
+    'shared_rows_5.js': '3939c4f708a652595441c78685ee0c7f036ef19f',
 };
 const INDEXER_CANONICAL_SHA256 = {
     'shared_rows.js':   '0254f4ce8e68ffebc9701062ff61f5a7f0ba32fff90b184d4d183c13a4f0e281',
@@ -48,7 +48,7 @@ const INDEXER_CANONICAL_SHA256 = {
     'shared_rows_2.js': 'f9a773b6b9b343b9774bc13bd9a4d62c08235a9bec1e1511bb423ef4aa6a54c4',
     'shared_rows_3.js': '383eb2c9428da240376f2c2045f327fa606f64754a70bab3d5d759ba5e6b3c84',
     'shared_rows_4.js': '08ac0daf9b23d58149f066f4e1ee7817ab3a4237f44a2ced6c42e1d30a359356',
-    'shared_rows_5.js': '38567756a6d2f6aa13de536c1942a7fabb461aff5ea5f5c843e4170f84dd97aa',
+    'shared_rows_5.js': 'bde89a72080f910794eda78b0b5652ed404ff5ff6353ed7240fd82a94e777a06',
 };
 
 const READ_V2 = 'const r = require(process.argv[1]).computeArmedMapFingerprint();' +
