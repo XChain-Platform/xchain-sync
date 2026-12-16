@@ -94,6 +94,21 @@ describe('validation remote column grammar', function(){
         assert.strictEqual(definition(line + ','), line);
         assert.strictEqual(definition('`state_key_bin` varchar(256) GENERATED ALWAYS AS (`a` + 1) VIRTUAL'), null);
     });
+
+    it('round-trips the balances generated amount column rendered by MariaDB', function(){
+        const line = '`amount_num` decimal(65,18) GENERATED ALWAYS AS ' +
+            '(cast(`amount` as decimal(65,18))) VIRTUAL';
+        assert.strictEqual(definition(line + ','), line);
+    });
+
+    it('keeps other generated cast expressions refused', function(){
+        const unsafe = [
+            '`amount_num` decimal(65,18) GENERATED ALWAYS AS (cast(`amount` as char(78))) VIRTUAL',
+            '`amount_num` decimal(65,18) GENERATED ALWAYS AS (cast(load_file(`amount`) as decimal(65,18))) VIRTUAL',
+            '`amount_num` decimal(65,18) GENERATED ALWAYS AS (cast(amount as decimal(65,18))) VIRTUAL'
+        ];
+        for(const line of unsafe) assert.strictEqual(definition(line), null, line);
+    });
 });
 
 describe('validation', function(){
