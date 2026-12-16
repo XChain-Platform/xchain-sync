@@ -69,6 +69,20 @@ describe('remote CREATE TABLE lexing follows MariaDB default sql_mode', function
     it('accepts canonical SHOW CREATE TABLE output with keys, checks and generated columns', function(){
         assert.deepStrictEqual(validateCreateTableDdl(CANONICAL, 'contract_state'), { valid: true });
     });
+
+    it('accepts the balances generated amount column rendered by MariaDB', function(){
+        const sql = 'CREATE TABLE `balances` (`amount` varchar(78), `amount_num` decimal(65,18) ' +
+            'GENERATED ALWAYS AS (cast(`amount` as decimal(65,18))) VIRTUAL) ENGINE=InnoDB';
+        assert.deepStrictEqual(validateCreateTableDdl(sql, 'balances'), { valid: true });
+    });
+
+    it('keeps cast refused outside the generated decimal shadow form', function(){
+        const defaultCast = 'CREATE TABLE `balances` (`amount` decimal(65,18) DEFAULT (cast(1 as decimal(65,18))))';
+        const textCast = 'CREATE TABLE `balances` (`amount` text, `copy` text ' +
+            'GENERATED ALWAYS AS (cast(`amount` as char(78))) VIRTUAL)';
+        assert.strictEqual(validateCreateTableDdl(defaultCast, 'balances').valid, false);
+        assert.match(validateCreateTableDdl(textCast, 'balances').reason, /disallowed function: cast/);
+    });
 });
 
 describe('remote CREATE TABLE is rebuilt from parsed tokens', function(){

@@ -131,6 +131,21 @@ function lexCreateTableDdl(sql){
 function isWord(token, lower){ return !!token && token.kind === 'word' && token.lower === lower; }
 function isPunct(token, text){ return !!token && token.kind === 'punct' && token.text === text; }
 
+// Admit only the generated numeric shadow expression emitted by MariaDB.
+function generatedDecimalCastAllowed(item, k){
+    return isWord(item[k - 4], 'generated') && isWord(item[k - 3], 'always') &&
+        isWord(item[k - 2], 'as') && isPunct(item[k - 1], '(') &&
+        isWord(item[k], 'cast') && isPunct(item[k + 1], '(') &&
+        item[k + 2] && item[k + 2].kind === 'ident' && isWord(item[k + 3], 'as') &&
+        isWord(item[k + 4], 'decimal') && isPunct(item[k + 5], '(') &&
+        item[k + 6] && item[k + 6].kind === 'number' && /^\d+$/.test(item[k + 6].text) &&
+        isPunct(item[k + 7], ',') && item[k + 8] && item[k + 8].kind === 'number' &&
+        /^\d+$/.test(item[k + 8].text) && isPunct(item[k + 9], ')') &&
+        isPunct(item[k + 10], ')') && isPunct(item[k + 11], ')') &&
+        item[k + 12] && item[k + 12].kind === 'word' &&
+        ['virtual', 'stored'].includes(item[k + 12].lower) && k + 13 === item.length;
+}
+
 // Accept CREATE TABLE [IF NOT EXISTS] <name> ( and nothing else as the head.
 function parseHead(tokens, tableName){
     if(!isWord(tokens[0], 'create') || !isWord(tokens[1], 'table')) return refuse('DDL does not start with CREATE TABLE');
@@ -176,6 +191,7 @@ function splitBody(tokens, start){
 function parenAllowed(item, k, prefixAllowed){
     const name = item[k];
     if(name.kind === 'word' && CALLABLE.has(name.lower)) return true;
+    if(generatedDecimalCastAllowed(item, k)) return true;
     if(item[k - 1] && NAME_BEFORE_PAREN.has(item[k - 1].lower)) return true;
     return prefixAllowed && item[k + 2] && item[k + 2].kind === 'number' && /^\d+$/.test(item[k + 2].text) && isPunct(item[k + 3], ')');
 }
