@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-17
+
+### Added
+
+- Mainnet stake weight counts only the five launch validator keys from BTC block 980,200 until a later release lifts the limit.
+
+### Changed
+
+- Bitcoin chain-era attestation responses are unarmed on mainnet, which keeps the mirror path.
+
+### Fixed
+
+- Replicas accept the generated decimal balance columns and add them when they are missing.
+
 ## [1.0.4] - 2026-12-15
 
 ### Changed
