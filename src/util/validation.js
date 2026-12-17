@@ -21,6 +21,7 @@
  ********************************************************************/
 
 const { parseCreateTableDdl } = require('../schema/create_table_ddl');
+const { consumeGeneratedColumn } = require('./generated_column');
 
 // Compiled once at module load for performance
 const IDENTIFIER_RE = /^[A-Za-z0-9_]+$/;
@@ -210,20 +211,6 @@ function consumeColumnAttributes(tokens, state){
         }
         return false;
     }
-    return true;
-}
-
-// Limit generated columns to one copied identifier and a storage mode.
-// Refuse expressions, nested calls and trailing generated-column clauses.
-function consumeGeneratedColumn(tokens, state){
-    const start = state.i;
-    if(!tokens[start + 1] || tokens[start + 1].lower !== 'always' ||
-       !tokens[start + 2] || tokens[start + 2].lower !== 'as' ||
-       !tokens[start + 3] || tokens[start + 3].text !== '(' ||
-       !tokens[start + 4] || !/^`?[A-Za-z0-9_]+`?$/.test(tokens[start + 4].text) ||
-       !tokens[start + 5] || tokens[start + 5].text !== ')' ||
-       !tokens[start + 6] || !['virtual', 'stored'].includes(tokens[start + 6].lower)) return false;
-    state.i += 7;
     return true;
 }
 

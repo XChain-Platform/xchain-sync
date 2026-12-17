@@ -264,6 +264,8 @@ describe("SyncService", function(){
             assert.strictEqual(service.databases.size, 1);
             assert.strictEqual(repl.calledOnce, true);
             assert.strictEqual(startSync.calledOnce, true);
+            assert.deepStrictEqual(newChains[0].db.config, { COIN: 'BTC', NETWORK: 'mainnet' });
+            assert.strictEqual(Object.isFrozen(newChains[0].db.config), true);
         });
 
         it('client mode (source unreachable): falls through to server /schema fetch; still verifies sync tables for decoder', async function(){

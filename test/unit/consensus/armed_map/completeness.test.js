@@ -56,8 +56,8 @@ const manifestKeys = ENTRIES.map(([key]) => key);
 
 describe('armed map v2: manifest completeness over src/', function () {
 
-    it('the shim scan finds all sixteen shim and carrier files and all 43 rows', function () {
-        // 11 shims (6 gates, 4 carriers, consensus-constants) plus the three W5
+    it('the shim scan finds all seventeen shim and carrier files and all 45 rows', function () {
+        // Count 12 shims (7 gates, 4 carriers, consensus-constants) plus the three W5
         // callers that read a retired predicate-only shim's row by literal key,
         // and client/rollback.js, which reads the cooldown maturity escrow
         // reversal row the same way and never had a shim. checkpoint.js reads two
@@ -65,8 +65,8 @@ describe('armed map v2: manifest completeness over src/', function () {
         // The state hash carrier is a facade over src/consensus/state_hash/, whose
         // activation and mutation collectors each read their rows from the registry,
         // so the scan counts those two files rather than the facade alone.
-        assert.strictEqual(shims.size, 16, 'the shim scan found ' + shims.size + ' files');
-        assert.strictEqual(shimKeys.size, 42, 'the shim scan found ' + shimKeys.size + ' keys');
+        assert.strictEqual(shims.size, 17, 'the shim scan found ' + shims.size + ' files');
+        assert.strictEqual(shimKeys.size, 45, 'the shim scan found ' + shimKeys.size + ' keys');
     });
 
     it('the shim keys equal the independent expected-key census', function () {

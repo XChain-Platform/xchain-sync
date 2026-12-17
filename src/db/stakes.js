@@ -24,6 +24,7 @@
 const path       = require('path');
 const swqCap = require('../consensus/gates/swq_source_cap_gate');
 const stakeWeightCollation = require('../consensus/gates/stake_weight_collation_gate');
+const launchValidatorSet = require('../consensus/gates/launch_validator_set.js');
 const { requireStakeWeight } = require('./shared.js');
 const { getLogger } = require('../observability');
 const logger = getLogger();
@@ -41,7 +42,21 @@ function stakeWeightSlashExclusion(keyCol){
                              WHERE cse.signing_pubkey_id = ${keyCol} AND cse.block_index <= ?)`;
 }
 
-const STAKE_WEIGHTS_AS_OF_SQL = `SELECT ip.pubkey AS pubkey,
+function buildStakeWeightFilters(config, blockIndex){
+    return {
+        sourceStakeFilter: launchValidatorSet.sqlFilter(
+            config, blockIndex, 's.signing_pubkey_id', true),
+        stakeKeyFilter: launchValidatorSet.sqlFilter(
+            config, blockIndex, 's2.signing_pubkey_id', true),
+        delegatedKeyFilter: launchValidatorSet.sqlFilter(
+            config, blockIndex, 'd.signing_pubkey_id', true)
+    };
+}
+
+function buildStakeWeightsAsOfQuery(config, valid_id, snapshotBlock, minStake){
+    const { sourceStakeFilter, stakeKeyFilter, delegatedKeyFilter } =
+        buildStakeWeightFilters(config, snapshotBlock);
+    let sql = `SELECT ip.pubkey AS pubkey,
                           sa.address AS source,
                           q.total    AS weight
                    FROM (
@@ -59,6 +74,7 @@ const STAKE_WEIGHTS_AS_OF_SQL = `SELECT ip.pubkey AS pubkey,
                        WHERE s.status_id = ?
                          AND s.activation_block <= ?
                          AND (s.deactivation_block IS NULL OR s.deactivation_block > ?)
+                         ${sourceStakeFilter.clause}
                        GROUP BY s.source_id
                        HAVING total >= CAST(? AS DECIMAL(30,8))
                    ) q
@@ -77,6 +93,7 @@ const STAKE_WEIGHTS_AS_OF_SQL = `SELECT ip.pubkey AS pubkey,
                                AND r.deactivation_block <= ?
                                AND r.action_index > s2.action_index)
                          ${stakeWeightSlashExclusion('s2.signing_pubkey_id')}
+                         ${stakeKeyFilter.clause}
                        GROUP BY s2.source_id, s2.signing_pubkey_id
                        UNION
                        SELECT d.source_id AS source_id, d.signing_pubkey_id AS pubkey_id
@@ -85,15 +102,15 @@ const STAKE_WEIGHTS_AS_OF_SQL = `SELECT ip.pubkey AS pubkey,
                          AND d.activation_block <= ?
                          AND (d.deactivation_block IS NULL OR d.deactivation_block > ?)
                          ${stakeWeightSlashExclusion('d.signing_pubkey_id')}
+                         ${delegatedKeyFilter.clause}
                    ) ek ON ek.source_id = q.source_id
                    JOIN index_pubkeys ip ON ip.id = ek.pubkey_id`;
-
-function buildStakeWeightsAsOfQuery(valid_id, snapshotBlock, minStake){
     let args = [snapshotBlock,
-                valid_id, snapshotBlock, snapshotBlock, String(minStake),
+                valid_id, snapshotBlock, snapshotBlock, ...sourceStakeFilter.args, String(minStake),
                 valid_id, snapshotBlock, snapshotBlock, valid_id, snapshotBlock, snapshotBlock,
-                valid_id, snapshotBlock, snapshotBlock, snapshotBlock];
-    return { sql: STAKE_WEIGHTS_AS_OF_SQL, args };
+                ...stakeKeyFilter.args,
+                valid_id, snapshotBlock, snapshotBlock, snapshotBlock, ...delegatedKeyFilter.args];
+    return { sql, args };
 }
 
 module.exports = {
@@ -117,9 +134,8 @@ module.exports = {
         // Permanent disqualification - see _effectiveCapabilitySetSql. Excludes equivocation-
         // slashed keys from the effective-key set (both stake-key and delegated-key branches)
         // so the source-deduped stake-weight tally matches the count-quorum set exactly.
-        const slashExcl = (keyCol) =>
-            `AND NOT EXISTS (SELECT 1 FROM capability_slash_events cse
-                             WHERE cse.signing_pubkey_id = ${keyCol} AND cse.block_index <= ?)`;
+        const { sourceStakeFilter, stakeKeyFilter, delegatedKeyFilter } =
+            buildStakeWeightFilters(this.config, blockIndex);
         let sql = `SELECT ip.pubkey AS pubkey,
                           sa.address AS source,
                           q.total    AS weight
@@ -130,6 +146,7 @@ module.exports = {
                        WHERE s.status_id = ?
                          AND s.activation_block <= ?
                          AND (s.deactivation_block IS NULL OR s.deactivation_block > ?)
+                         ${sourceStakeFilter.clause}
                        GROUP BY s.source_id
                        HAVING total >= CAST(? AS DECIMAL(30,8))
                    ) q
@@ -147,7 +164,8 @@ module.exports = {
                                AND r.status_id = ?
                                AND r.deactivation_block <= ?
                                AND r.action_index > s2.action_index)
-                         ${slashExcl('s2.signing_pubkey_id')}
+                         ${stakeWeightSlashExclusion('s2.signing_pubkey_id')}
+                         ${stakeKeyFilter.clause}
                        GROUP BY s2.source_id, s2.signing_pubkey_id
                        UNION
                        SELECT d.source_id AS source_id, d.signing_pubkey_id AS pubkey_id
@@ -155,12 +173,14 @@ module.exports = {
                        WHERE d.status_id = ?
                          AND d.activation_block <= ?
                          AND (d.deactivation_block IS NULL OR d.deactivation_block > ?)
-                         ${slashExcl('d.signing_pubkey_id')}
+                         ${stakeWeightSlashExclusion('d.signing_pubkey_id')}
+                         ${delegatedKeyFilter.clause}
                    ) ek ON ek.source_id = q.source_id
                    JOIN index_pubkeys ip ON ip.id = ek.pubkey_id`;
-        let args = [valid_id, blockIndex, blockIndex, minStake,
+        let args = [valid_id, blockIndex, blockIndex, ...sourceStakeFilter.args, minStake,
                     valid_id, blockIndex, blockIndex, valid_id, blockIndex, blockIndex,
-                    valid_id, blockIndex, blockIndex, blockIndex];
+                    ...stakeKeyFilter.args,
+                    valid_id, blockIndex, blockIndex, blockIndex, ...delegatedKeyFilter.args];
         return { sql, args };
     },
 
@@ -284,7 +304,7 @@ module.exports = {
         // transaction open (ClientSync.oraclePublishSetAt).
         let valid_id = await this.getStatusId('valid', { rethrow: true });
         if(valid_id === null) return [];
-        let query = buildStakeWeightsAsOfQuery(valid_id, snapshotBlock, minStake);
+        let query = buildStakeWeightsAsOfQuery(this.config, valid_id, snapshotBlock, minStake);
         let { rows, truncated } = await this.applyStakeWeightCap(query, snapshotBlock, limit, coin, network, 'getStakeWeightsByCapabilityAsOf(' + capability + ')');
         // Surface an overflow on the array so oraclePublishSetAt can refuse a truncated set
         if(truncated) rows.truncated = true;

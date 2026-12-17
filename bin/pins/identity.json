@@ -1,5 +1,5 @@
 {
-  "armed_map_fingerprint": "0bf278f8cd25187fefbdf1ee4f892fe2ba8e930852261b76109495446c5af86d",
+  "armed_map_fingerprint": "867b6c0b18023a33a8776bc8e104188d169134667e59bd5d79df76a067926262",
   "armed_map_fingerprint_version": 2,
   "armedMapRows": {
     "archive_rollback_author_scope_activation.ARCHIVE_AUTHOR_SCOPE_JOIN_SQL": "c8b6c1753f86fb65689fbc5d72f001e9467d5553a91895a21c9cf48d643e8895",
@@ -13,6 +13,9 @@
     "cooldown_maturity_escrow_reversal_activation.COOLDOWN_MATURITY_ESCROW_REVERSAL_ACTIVATION": "ffea5e49d395bd7abf31736701e946c07fdc26b40d22dbe60d5491edefffcaff",
     "equivocation_header.ENGINE_TAGS": "94a875df3994d065a749bfb02dc3cde78500fe965c4cd0a7f767b7b5e9501401",
     "equivocation_header.EQUIV_HEADER_ACTIVATION": "b64d8f1cbe12e895958c6fb75ae01b793a75112ed7789d8d483ce2affd49ea35",
+    "launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION": "bb2656b3a07c639f1d6d81e62c3612aad92f42f313d258512fc5aa9f7e71bc6c",
+    "launch_validator_set.LAUNCH_VALIDATOR_SET_LIFT_HEIGHT": "9e68f87fd96a78bf97c208af39f422f8e88003d120371872b699b339b7f2915a",
+    "launch_validator_set.MAINNET_LAUNCH_VALIDATOR_PUBKEYS": "9b2f09b7323fa27d86d5d90fb37767649dec1e50afb247c2caf47f2167b6337c",
     "snapshot_reorg_buffer.CANONICAL_REORG_BUFFER": "e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683",
     "snapshot_reorg_buffer.SNAPSHOT_BURIAL_ACTIVATION": "3854d764b1962fb814248b9e46530d3128e066277ab25d406f43ba265128b9f9",
     "stake_weight_collation_activation.STAKE_WEIGHT_COLLATION": "d0f6f385a0509a7bee3945d35cc314410dfe63eafda95eb10d613595c7a9f4fa",
@@ -45,7 +48,7 @@
     "swq_source_cap_activation.SWQ_SOURCE_CAP_ACTIVATION": "d9105d53199963f94287f25b3d87d1e625b77d56ac8baab6d6ee64029b0fae74",
     "train_activation.TRAIN_ACTIVATION": "315888c6c11288412584eef17a1bc13f155627a8fae585191f6d1e3c8f8849eb"
   },
-  "armed_map_rows": 42,
+  "armed_map_rows": 45,
   "carrier_logic_digest": "a7ba304796d036bfdbb9b001c9478ad38ae86822f6716be14f25a1b17203544b",
   "vendoredCoins": {
     "src/coins/BTC.js": "2aa459d7c53c5ad6338e3767da80333bfad3969d8ee6a62e750b5a3deee51ae6",

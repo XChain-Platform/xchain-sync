@@ -523,24 +523,25 @@ describe('Rollback coverage guard @regression', function(){
     // The follower rebuilds the BTC stakes_root from db.stakeWeightsSql; it MUST stay
     // byte-identical to the xchain-indexer stakeWeightsSql, or the follower's
     // stakes_root (hence state_root) diverges from the source and the state-commitment
-    // check false-halts. Both files carry the method verbatim; this extracts the body
-    // and asserts whitespace-normalised equality. If you edit one, edit the other.
+    // check false-halts. The sync builder factors shared steps into file-local helpers,
+    // so compare the emitted SQL and arguments across inactive and active gate states.
     it('stakeWeightsSql is identical across xchain-indexer and xchain-sync (cross-repo drift guard)', function(){
-        function stakeSql(p){
-            const src = fs.readFileSync(p, 'utf8');
-            const m = src.match(/(?<![A-Za-z0-9_$])stakeWeightsSql\(valid_id, blockIndex, minStake\)\{([\s\S]*?)return \{ sql, args \};/);
-            assert.ok(m, `stakeWeightsSql not found in ${p}`);
-            return m[1].replace(/\s+/g, ' ').trim();
-        }
         const syncPath = require('path').resolve(__dirname, '../../src/db/stakes.js');
-        // The indexer split its stakes mixin into parts, and stakeWeightsSql now lives in
-        // src/db/stakes/effective_set_sql.js. Pin the exact file rather than the src/db/
-        // tree: if the method is moved again, stakeSql()'s assert.ok fires by name here
-        // instead of silently finding a copy elsewhere.
+        // Pin the exact indexer part so a future move cannot silently select another copy.
         const indexerPath = indexerFile('src/db/stakes/effective_set_sql.js');
         if(!requireSibling(this, indexerPath)) return;
-        assert.strictEqual(stakeSql(syncPath), stakeSql(indexerPath),
-            'stakeWeightsSql drifted between the two repos\' stakes mixins; keep them byte-identical (the stakes_root is consensus-critical)');
+        const syncBuilder = require(syncPath).stakeWeightsSql;
+        const indexerBuilder = require(indexerPath).stakeWeightsSql;
+        const cases = [
+            [{ COIN: 'BTC', NETWORK: 'testnet' }, 980200],
+            [{ COIN: 'BTC', NETWORK: 'mainnet' }, 980200],
+        ];
+        for(const [config, blockIndex] of cases){
+            const args = [7, blockIndex, '1000'];
+            assert.deepStrictEqual(syncBuilder.call({ config }, ...args),
+                indexerBuilder.call({ config }, ...args),
+                'stakeWeightsSql output drifted between the two repos\' stakes mixins; keep SQL and arguments byte-identical');
+        }
     });
 
     // Cross-repo drift guard for the SWQ source-cap windowed wrapper (SWQ-TRUNC-1

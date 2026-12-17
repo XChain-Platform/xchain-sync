@@ -29,6 +29,13 @@ const DDL = [
     ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
 ].join('\n');
 
+const GENERATED_BALANCES_DDL = [
+    'CREATE TABLE `balances` (',
+    '  `amount` varchar(78) NOT NULL,',
+    '  `amount_num` decimal(65,18) GENERATED ALWAYS AS (cast(`amount` as decimal(65,18))) VIRTUAL',
+    ') ENGINE=InnoDB'
+].join('\n');
+
 let db;
 
 describe('Database.addMissingColumns', function(){
@@ -74,6 +81,16 @@ describe('Database.addMissingColumns', function(){
 
         let added = await db.addMissingColumns('stakes', DDL);
         assert.strictEqual(added, 0);
+    });
+
+    it('adds the generated numeric amount column to an existing balances replica', async function(){
+        sinon.stub(db, 'doQuery').resolves([{ column_name: 'amount' }]);
+        const strict = sinon.stub(db, 'doQueryStrict').resolves([]);
+
+        assert.strictEqual(await db.addMissingColumns('balances', GENERATED_BALANCES_DDL), 1);
+        assert.strictEqual(strict.firstCall.args[0],
+            'ALTER TABLE `balances` ADD COLUMN `amount_num` decimal(65,18) ' +
+            'GENERATED ALWAYS AS (cast(`amount` as decimal(65,18))) VIRTUAL');
     });
 });
 

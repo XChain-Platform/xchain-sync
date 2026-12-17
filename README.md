@@ -4,8 +4,8 @@
 # XChain Sync
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.4-blue" alt="Version">
-  <img src="https://img.shields.io/badge/tests-4%2C584%2B%20passing-brightgreen" alt="Tests">
+  <img src="https://img.shields.io/badge/version-1.0.5-blue" alt="Version">
+  <img src="https://img.shields.io/badge/tests-4%2C595%2B%20passing-brightgreen" alt="Tests">
   <img src="https://img.shields.io/badge/node-%3E%3D22-green" alt="Node">
   <img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue" alt="License">
 </p>
@@ -162,15 +162,15 @@ server-mode sync serving the replica should be stopped as well, since it takes n
 | `npm run api` | Start the sync service |
 | `npm run reset-replica -- --network <name> [--chain <BTC\|LTC\|DOGE\|all>] [--yes]` | Preview or confirm a network-scoped replica reset |
 | `bin/run-db-tiers.sh` | Run the DB-backed tiers against a throwaway MariaDB it starts and drops |
-| `npm test` | Run unit tests (4,040 tests) |
+| `npm test` | Run unit tests (4,049 tests) |
 | `npm run ci` | Unit tests plus the security tier, exits on completion |
 | `npm run coverage` | Unit tests under `c8` coverage instrumentation |
 | `npm run test:boundary` | Boundary condition tests (consensus constants, 7 tests) |
-| `npm run test:regression` | Unit tests tagged `@regression` (1,375 tests) |
+| `npm run test:regression` | Unit tests tagged `@regression` (1,381 tests) |
 | `npm run test:smoke` | Smoke tests (server + client startup, config loading, 17 tests) |
 | `npm run test:integration` | Integration tests (requires MariaDB + running indexer, 147 tests) |
 | `npm run test:e2e` | End-to-end tests (full server/client lifecycle, 77 tests) |
-| `npm run test:security` | Security tests (validation, injection, auth, 161 tests) |
+| `npm run test:security` | Security tests (validation, injection, auth, 163 tests) |
 | `npm run test:fuzz` | Fuzz tests (property-based via fast-check, 56 tests) |
 | `npm run test:fuzz:tier1` | Tier 1 fuzz (client applier, hash verifier, 25 tests) |
 | `npm run test:fuzz:tier2` | Tier 2 fuzz (rollback, server poller, hub client, 24 tests) |
