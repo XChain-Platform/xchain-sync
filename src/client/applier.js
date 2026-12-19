@@ -681,27 +681,50 @@ class ClientApplier {
         }
     }
 
-    async applyFullDumpRefresh(snapshotData){
-        return await this.trackReplicaApply(() => this.applyFullDumpRefreshUntracked(snapshotData));
+    async findMissingPubkeys(rows){
+        if(!Array.isArray(rows) || rows.length === 0) return [];
+        const ids = [];
+        const received = new Set();
+        for(const row of rows){
+            const id = String(row.address_id);
+            if(received.has(id)) continue;
+            received.add(id);
+            ids.push(row.address_id);
+        }
+        const existing = new Set();
+        for(let i = 0; i < ids.length; i += 500){
+            const found = await this.db.findPubkeysByAddressIds(ids.slice(i, i + 500));
+            for(const row of found || []) existing.add(String(row.address_id));
+        }
+        const missing = new Set();
+        return rows.filter(row => {
+            const id = String(row.address_id);
+            if(existing.has(id) || missing.has(id)) return false;
+            missing.add(id);
+            return true;
+        });
     }
 
-    async applyFullDumpRefreshUntracked(snapshotData){
-        this.assertSnapshotTables(snapshotData, 'full-dump refresh');
+    async applyPubkeyRefresh(schemaVersion, rows){
+        return await this.trackReplicaApply(() => this.applyPubkeyRefreshUntracked(schemaVersion, rows));
+    }
+
+    async applyPubkeyRefreshUntracked(schemaVersion, rows){
         const dbType = (this.db && this.db.dbType) || 'indexer';
-        this.assertSnapshotSchemaVersion(snapshotData, dbType);
-        const tables = snapshotData.tables;
-        if(!Object.values(tables).some(rows => Array.isArray(rows) && rows.length))
-            return { changedMerkleEpochs: [] };
+        const expectedVersion = SCHEMA_VERSION[dbType];
+        if(schemaVersion !== expectedVersion){
+            throw new Error('Schema version mismatch: server=' + schemaVersion + ' client=' + expectedVersion +
+                '; restart the validator after upgrading the server');
+        }
+        if(!Array.isArray(rows) || rows.length === 0) return;
 
         await this.db.beginTransaction();
         try {
-            const changedMerkleEpochs = await this.changedMerkleEpochRanges(tables.merkle_epochs);
-            await this.insertSnapshotTables(tables);
+            await this.insertRows('pubkeys', rows);
             if((await this.db.commitTransaction()) === false)
-                throw new Error('full-dump refresh: no open transaction at commit; nothing was committed');
-            return { changedMerkleEpochs };
+                throw new Error('pubkey refresh: no open transaction at commit; nothing was committed');
         } catch(e){
-            await rollbackPreservingError(this.db, e, 'Full-dump refresh');
+            await rollbackPreservingError(this.db, e, 'Pubkey refresh');
             throw e;
         }
     }

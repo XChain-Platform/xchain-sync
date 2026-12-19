@@ -47,7 +47,6 @@ const catchUpFailover = require('./catch_up_failover');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { retroactiveCapBlocks, admitRetroactiveRewind } = require('./retroactive_admission');
 const replicatedTables = require('../schema/replicated_tables');
-const { indexerFullDumpSet } = require('../server/snapshot_builder/table_sets');
 const { parseCreateTableDdl } = require('../schema/create_table_ddl');
 const tableLifecycle = require('../table_lifecycle');
 const stats = require('../stats/engine.js');
@@ -2715,7 +2714,8 @@ class ClientSync {
         return true;
     }
 
-    applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip, applySnapshot){
+    applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip, applySnapshot,
+            expectedReorgGeneration){
         return this.withApplyLock(async () => {
             if(this.incrementalCatchUpBlocked(sinceBlock)) return 'blocked';
             let currentTip = await this.db.getLastBlock(null, { rethrow: true });
@@ -2725,6 +2725,12 @@ class ClientSync {
             // A redelivered tip block can start its post-commit checks without moving
             // the tip, so the pass-level hold cannot see it; nothing applies above it.
             if(this.liveVerifyPendingAtOrBelow(currentTip)) return 'pending';
+            if(expectedReorgGeneration !== undefined &&
+                    expectedReorgGeneration !== this._reorgGeneration){
+                getLogger().info('Skipping incremental catch-up from block ' + sinceBlock +
+                    ': reorg generation moved during download');
+                return 'moved';
+            }
             if(currentTip === dbTip){
                 const apply = applySnapshot || (data => this.applier.applyIncrementalSnapshot(data));
                 const applied = await apply(snapshotData);
@@ -3053,27 +3059,29 @@ class ClientSync {
     }
 
     async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip){
+        const reorgGeneration = this._reorgGeneration;
         let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
             source, sinceBlock, refreshCurrentTip);
         if(refreshCurrentTip && snapshotData.block_height === dbTip){
-            const fullDumpSet = this.dbType === 'indexer'
-                ? indexerFullDumpSet() : new Set(['merkle_epochs']);
-            const tables = {};
-            for(const [table, rows] of Object.entries(snapshotData.tables || {})){
-                if(fullDumpSet.has(table) && Array.isArray(rows) && rows.length) tables[table] = rows;
-            }
-            if(Object.keys(tables).length === 0) return null;
-            const fullDumpSnapshot = {
-                schema_version: snapshotData.schema_version,
-                block_height: dbTip,
-                since_block: dbTip,
-                tables
-            };
+            const tables = snapshotData.tables || {};
+            const epochRows = Array.isArray(tables.merkle_epochs) ? tables.merkle_epochs : [];
+            const pubkeyRows = this.dbType === 'indexer' && Array.isArray(tables.pubkeys)
+                ? await this.applier.findMissingPubkeys(tables.pubkeys) : [];
+            if(epochRows.length === 0 && pubkeyRows.length === 0) return null;
+            const refreshData = { schema_version: snapshotData.schema_version };
             const applyResult = await this.applyIncrementalCatchUpUnderLock(
-                fullDumpSnapshot,
+                refreshData,
                 dbTip,
                 dbTip,
-                data => this.applier.applyFullDumpRefresh(data)
+                async data => {
+                    if(pubkeyRows.length)
+                        await this.applier.applyPubkeyRefresh(data.schema_version, pubkeyRows);
+                    const epochResult = epochRows.length
+                        ? await this.applier.applyMerkleEpochsRefresh(data.schema_version, epochRows)
+                        : { changedMerkleEpochs: [] };
+                    return epochResult;
+                },
+                reorgGeneration
             );
             await this.repairChangedSyncMetaAfterCatchUp(source, applyResult, dbTip);
             return null;

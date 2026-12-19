@@ -48,7 +48,7 @@ describe('ClientSync source-authoritative sync_meta repair', function(){
         db.getLastBlock.resolves(100);
         applier.replaceSyncMetaRange = sinon.stub().resolves();
         changedMerkleEpochs[0].start_block = 91;
-        applier.applyFullDumpRefresh.resolves({ changedMerkleEpochs });
+        applier.applyMerkleEpochsRefresh.resolves({ changedMerkleEpochs });
         sinon.stub(sync, 'downloadIncrementalCatchUp').resolves({
             snapshotData: currentTipSnapshot(), skipLookups: false
         });
@@ -83,7 +83,7 @@ describe('ClientSync sync_meta repair retention floor', function(){
         config.SYNC_META_RETENTION_BLOCKS = 10;
         db.getLastBlock.resolves(100);
         applier.replaceSyncMetaRange = sinon.stub().resolves();
-        applier.applyFullDumpRefresh.resolves({
+        applier.applyMerkleEpochsRefresh.resolves({
             changedMerkleEpochs: [changedEpoch(1, 100)]
         });
         sinon.stub(sync, 'downloadIncrementalCatchUp').resolves({
@@ -133,7 +133,7 @@ function storedRanges(){
 
 function refreshWith(target, changedMerkleEpochs){
     db.getLastBlock.resolves(100);
-    applier.applyFullDumpRefresh.resolves({ changedMerkleEpochs });
+    applier.applyMerkleEpochsRefresh.resolves({ changedMerkleEpochs });
     sinon.stub(target, 'downloadIncrementalCatchUp').resolves({
         snapshotData: currentTipSnapshot(), skipLookups: false
     });

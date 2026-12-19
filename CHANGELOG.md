@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Equal-tip refreshes apply full-dump tables so missed public keys converge.
+- Equal-tip refreshes insert missing public keys without replaying mutable full-dump tables.
 
 ## [1.0.7] - 2026-12-19
 
