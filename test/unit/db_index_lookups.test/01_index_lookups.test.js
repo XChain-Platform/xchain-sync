@@ -13,8 +13,7 @@ const assert = require('assert');
 const sinon = require('sinon');
 const indexLookups = require('../../../src/db/index_lookups.js');
 
-describe('db/index_lookups', function(){
-
+function registerIndexLookupCases(){
     it('finds index transactions by id on the supplied connection', async function(){
         const rows = [{ id: 1 }, { id: 2 }, { id: 3 }];
         const conn = {};
@@ -44,7 +43,9 @@ describe('db/index_lookups', function(){
         ]);
         assert.strictEqual(context.doQuery.callCount, 1);
     });
+}
 
+function registerPubkeyLookupCases(){
     it('finds public keys for one address id on the supplied connection', async function(){
         const rows = [{ address_id: 6, pubkey: 'key' }];
         const conn = {};
@@ -78,6 +79,11 @@ describe('db/index_lookups', function(){
         ]);
         assert.strictEqual(context.doQuery.callCount, 1);
     });
+}
+
+describe('db/index_lookups', function(){
+    registerIndexLookupCases();
+    registerPubkeyLookupCases();
 });
 
 describe('db/index_lookups text and failure paths', function(){
