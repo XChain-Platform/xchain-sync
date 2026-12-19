@@ -320,6 +320,7 @@ class ClientApplier {
         try {
             let data = payload.data;
             await this.insertBlockRows(data);
+            await this.applySnapshotRows(payload.snapshot_rows);
             let dbType = (this.db && this.db.dbType) || 'indexer';
             if(dbType === 'indexer'){
                 await this.applyIndexerBlockState(payload, data);
@@ -342,6 +343,20 @@ class ClientApplier {
             let rows = data[table];
             if(!rows || rows.length === 0) continue;
             await this.insertRows(table, rows);
+        }
+    }
+
+    // Insert the snapshot-class rows a live block carries beside data, such as newly revealed
+    // pubkeys; INSERT IGNORE keeps a known key, and a replica without the table skips them.
+    async applySnapshotRows(tables){
+        if(!tables || typeof tables !== 'object') return;
+        assertSourceTables('snapshot_rows', tables, (this.db && this.db.dbType) || 'indexer');
+        for(const table in tables){
+            try {
+                await this.insertRows(table, tables[table]);
+            } catch(e){
+                this.ignoreSchemaGap(e);
+            }
         }
     }
 

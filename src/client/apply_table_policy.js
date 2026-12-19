@@ -28,9 +28,14 @@ const FORBIDDEN = new Set([
     ...OPERATOR_LOCAL_TABLES, ...SOURCE_UNSTREAMED_TABLES, ...REPLICA_LEDGER_TABLES
 ]);
 
+// List the snapshot-class indexer tables a live block may carry beside its data map.
+const SNAPSHOT_ROW_TABLES = Object.freeze(['pubkeys']);
+
 function allowedTables(channel, dbType){
     if(channel === 'updated_rows')
         return dbType === 'decoder' ? new Set() : new Set(UPDATED_ROWS_TABLES);
+    if(channel === 'snapshot_rows')
+        return dbType === 'decoder' ? new Set() : new Set(SNAPSHOT_ROW_TABLES);
     const allowed = new Set(replicatedTables.getReplicatedTables(dbType));
     if(channel === 'incremental' && dbType === 'decoder'){
         for(const table of decoderIncrementalSets().fullDump) allowed.add(table);
@@ -54,4 +59,4 @@ function assertSourceTables(channel, tableMap, dbType){
     }
 }
 
-module.exports = { FORBIDDEN, allowedTables, assertSourceTables };
+module.exports = { FORBIDDEN, SNAPSHOT_ROW_TABLES, allowedTables, assertSourceTables };

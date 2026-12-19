@@ -56,6 +56,8 @@ function buildInfraMessage(event, infraTables, subs){
             }
             infraEvent.updated_rows = encodeTables(filteredUpdated);
         }
+        // Drop snapshot-class rows, which no infra table includes.
+        delete infraEvent.snapshot_rows;
         infraMessage = JSON.stringify(infraEvent, bigIntReplacer);
     }
     return infraMessage;
@@ -112,13 +114,14 @@ module.exports = {
         // replica blob corruption (see src/util/wire_codec.js).
         // The wire sentinel preserves binary types that JSON.stringify would reshape.
         let wireEvent = event;
-        if(event && (event.data || event.updated_rows)){
+        if(event && (event.data || event.updated_rows || event.snapshot_rows)){
             wireEvent = Object.assign({}, event);
             if(event.data)         wireEvent.data         = encodeTables(event.data);
             // updated_rows carries the same { table: [rows] } shape as data and may
             // hold binary columns (e.g. attests/xcalls payload blobs), so it must ride
             // the same base64 wire encoding or those columns corrupt on the replica.
             if(event.updated_rows) wireEvent.updated_rows = encodeTables(event.updated_rows);
+            if(event.snapshot_rows) wireEvent.snapshot_rows = encodeTables(event.snapshot_rows);
         }
         let fullMessage = JSON.stringify(wireEvent, bigIntReplacer);
         let infraMessage = buildInfraMessage(event, infraTables, subs);

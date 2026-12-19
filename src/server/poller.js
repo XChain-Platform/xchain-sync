@@ -1358,7 +1358,22 @@ class ServerPoller {
                 }
             }
         }
+        await this.addRevealedPubkeyRows(payload, conn);
         return this.addBlockScopedIndexRows(payload, block_index, conn);
+    }
+
+    // Ship the keys this block's transaction sources revealed beside payload.data, since
+    // the indexer pubkeys table has no stream class and an older replica rejects it there.
+    async addRevealedPubkeyRows(payload, conn){
+        const ids = [...new Set((payload.data['transactions'] || [])
+            .map(tx => tx.source_id).filter(id => id != null))];
+        if(ids.length === 0) return;
+        try {
+            const rows = await this.db.findPubkeysByAddressIds(ids, conn);
+            if(rows && rows.length > 0) payload.snapshot_rows = { pubkeys: rows };
+        } catch(e){
+            if(!isSchemaGapError(e)) throw e;
+        }
     }
 
     async addBlockScopedIndexRows(payload, block_index, conn){
