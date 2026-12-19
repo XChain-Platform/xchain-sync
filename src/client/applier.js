@@ -693,7 +693,8 @@ class ClientApplier {
         }
         const existing = new Set();
         for(let i = 0; i < ids.length; i += 500){
-            const found = await this.db.findPubkeysByAddressIds(ids.slice(i, i + 500));
+            const found = await this.db.findPubkeysByAddressIds(
+                ids.slice(i, i + 500), undefined, { addressIdOnly: true, rethrow: true });
             for(const row of found || []) existing.add(String(row.address_id));
         }
         const missing = new Set();

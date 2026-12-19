@@ -3058,8 +3058,8 @@ class ClientSync {
         this._catchUpTipMoved = true;
     }
 
-    async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip){
-        const reorgGeneration = this._reorgGeneration;
+    async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip,
+            reorgGeneration = this._reorgGeneration){
         let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
             source, sinceBlock, refreshCurrentTip);
         if(refreshCurrentTip && snapshotData.block_height === dbTip){
@@ -3124,7 +3124,7 @@ class ClientSync {
             // A periodic live refresh includes the committed tip so its full-dump epoch
             // rows can converge; ordinary catch-up keeps the inclusive boundary above it.
             const downloaded = await this.downloadIncrementalCatchUpPass(
-                source, sinceBlock, dbTip, refreshCurrentTip);
+                source, sinceBlock, dbTip, refreshCurrentTip, cursorGuard.reorgGeneration);
             if(!downloaded) return;
             const { snapshotData, skipLookups } = downloaded;
             sinceBlock = downloaded.sinceBlock;

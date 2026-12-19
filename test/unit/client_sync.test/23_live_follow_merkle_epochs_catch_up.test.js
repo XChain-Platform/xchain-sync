@@ -11,6 +11,8 @@
 const {
     assert, sinon, registerClientSyncHooks
 } = require('./support');
+const ClientApplier = require('../../../src/client/applier');
+const indexLookups = require('../../../src/db/index_lookups');
 
 let sync, db, applier, config;
 
@@ -185,6 +187,21 @@ async function testReorgGenerationChangeSkipsApply(){
     assert.strictEqual(applier.applyFullDumpRefresh.called, false);
 }
 
+async function testReorgGenerationComesFromCursorGuard(){
+    db.getLastBlock.callsFake(async () => {
+        sync._reorgGeneration++;
+        return 100;
+    });
+    sinon.stub(sync, 'prepareCatchUpFromTip').resolves(true);
+    const pass = sinon.stub(sync, 'downloadIncrementalCatchUpPass').resolves(null);
+
+    await sync.runIncrementalCatchUp(true, 'source');
+
+    assert.strictEqual(pass.calledOnce, true);
+    assert.strictEqual(pass.firstCall.args[4], 0,
+        'the equal-tip pass must use the generation captured before the committed-tip read');
+}
+
 async function testEqualTipRefreshExcludesMutableAndLookupTables(){
     db.getLastBlock.resolves(100);
     const missing = [{ address_id: 9, pubkey: 'missing-key' }];
@@ -213,6 +230,37 @@ async function testEqualTipRefreshExcludesMutableAndLookupTables(){
     assert.strictEqual(applier.applyMerkleEpochsRefresh.called, false);
 }
 
+async function testPubkeyLookupFailureSkipsApplyWithoutHalt(){
+    const rejection = new Error('pubkey lookup failed');
+    const lookupDb = {
+        doQuery: sinon.stub().callsFake(async (query, args, conn, opts) => {
+            if(opts && opts.rethrow) throw rejection;
+            return [];
+        }),
+        findPubkeysByAddressIds: indexLookups.findPubkeysByAddressIds
+    };
+    applier.findMissingPubkeys.callsFake(rows =>
+        ClientApplier.prototype.findMissingPubkeys.call({ db: lookupDb }, rows));
+    db.getLastBlock.resolves(100);
+    sinon.stub(sync, 'prepareCatchUpFromTip').resolves(true);
+    sinon.stub(sync, 'failOverCatchUp').resolves(false);
+    sinon.stub(sync, 'downloadIncrementalCatchUp').resolves({
+        snapshotData: {
+            schema_version: 1,
+            block_height: 100,
+            since_block: 100,
+            tables: { pubkeys: [{ address_id: 9, pubkey: 'missing-key' }] }
+        },
+        skipLookups: false
+    });
+
+    await sync.runIncrementalCatchUp(true, 'source');
+
+    assert.strictEqual(applier.applyPubkeyRefresh.called, false);
+    assert.strictEqual(applier.applyMerkleEpochsRefresh.called, false);
+    assert.strictEqual(sync._halted, null);
+}
+
 async function testFailedPubkeyRefreshRetriesWithoutHalt(){
     db.getLastBlock.resolves(100);
     const missing = [{ address_id: 9, pubkey: 'missing-key' }];
@@ -221,6 +269,9 @@ async function testFailedPubkeyRefreshRetriesWithoutHalt(){
     applier.findMissingPubkeys.resolves(missing);
     applier.applyPubkeyRefresh.onFirstCall().rejects(new Error('pubkey write failed'));
     applier.applyPubkeyRefresh.onSecondCall().resolves();
+    sinon.stub(sync, 'prepareCatchUpFromTip').resolves(true);
+    sinon.stub(sync, 'failOverCatchUp').resolves(false);
+    const failureHandler = sinon.spy(sync, 'handleIncrementalCatchUpFailure');
     sinon.stub(sync, 'downloadIncrementalCatchUp').resolves({
         snapshotData: {
             schema_version: 1,
@@ -231,14 +282,14 @@ async function testFailedPubkeyRefreshRetriesWithoutHalt(){
         skipLookups: false
     });
 
-    await assert.rejects(
-        () => sync.downloadIncrementalCatchUpPass('source', 100, 100, true),
-        /pubkey write failed/);
+    await sync.runIncrementalCatchUp(true, 'source');
+
+    assert.strictEqual(failureHandler.calledOnce, true);
     assert.strictEqual(sync._halted, null);
     assert.strictEqual(applier.applyMerkleEpochsRefresh.called, false,
         'a failed pubkey transaction must leave the existing epoch refresh for the retry');
 
-    await sync.downloadIncrementalCatchUpPass('source', 100, 100, true);
+    await sync.runIncrementalCatchUp(true, 'source');
 
     assert.strictEqual(applier.applyPubkeyRefresh.callCount, 2);
     assert.strictEqual(applier.applyMerkleEpochsRefresh.calledOnceWith(1, [epoch]), true);
@@ -258,8 +309,12 @@ describe('ClientSync live-follow merkle epoch catch-up', function(){
         testNoMissingPubkeysSkipsApplyLock);
     it('skips an equal-tip pubkey dump when the reorg generation changes during download',
         testReorgGenerationChangeSkipsApply);
+    it('uses the cursor guard reorg generation captured before the committed-tip read',
+        testReorgGenerationComesFromCursorGuard);
     it('does not touch markets, attest rows, events, or lookup tables at the tip',
         testEqualTipRefreshExcludesMutableAndLookupTables);
+    it('skips the equal-tip pubkey apply when the existence lookup fails',
+        testPubkeyLookupFailureSkipsApplyWithoutHalt);
     it('retries a failed equal-tip pubkey refresh without halting',
         testFailedPubkeyRefreshRetriesWithoutHalt);
 });
