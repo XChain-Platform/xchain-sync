@@ -47,6 +47,7 @@ const catchUpFailover = require('./catch_up_failover');
 const { rollbackPreservingError } = require('./rollback_preserving_error');
 const { retroactiveCapBlocks, admitRetroactiveRewind } = require('./retroactive_admission');
 const replicatedTables = require('../schema/replicated_tables');
+const { indexerFullDumpSet } = require('../server/snapshot_builder/table_sets');
 const { parseCreateTableDdl } = require('../schema/create_table_ddl');
 const tableLifecycle = require('../table_lifecycle');
 const stats = require('../stats/engine.js');
@@ -3055,19 +3056,24 @@ class ClientSync {
         let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
             source, sinceBlock, refreshCurrentTip);
         if(refreshCurrentTip && snapshotData.block_height === dbTip){
-            const rows = (snapshotData.tables && snapshotData.tables.merkle_epochs) || [];
-            if(rows.length === 0) return null;
-            const epochSnapshot = {
+            const fullDumpSet = this.dbType === 'indexer'
+                ? indexerFullDumpSet() : new Set(['merkle_epochs']);
+            const tables = {};
+            for(const [table, rows] of Object.entries(snapshotData.tables || {})){
+                if(fullDumpSet.has(table) && Array.isArray(rows) && rows.length) tables[table] = rows;
+            }
+            if(Object.keys(tables).length === 0) return null;
+            const fullDumpSnapshot = {
                 schema_version: snapshotData.schema_version,
                 block_height: dbTip,
                 since_block: dbTip,
-                tables: { merkle_epochs: rows }
+                tables
             };
             const applyResult = await this.applyIncrementalCatchUpUnderLock(
-                epochSnapshot,
+                fullDumpSnapshot,
                 dbTip,
                 dbTip,
-                data => this.applier.applyMerkleEpochsRefresh(data.schema_version, data.tables.merkle_epochs)
+                data => this.applier.applyFullDumpRefresh(data)
             );
             await this.repairChangedSyncMetaAfterCatchUp(source, applyResult, dbTip);
             return null;

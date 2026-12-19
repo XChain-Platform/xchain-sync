@@ -681,6 +681,31 @@ class ClientApplier {
         }
     }
 
+    async applyFullDumpRefresh(snapshotData){
+        return await this.trackReplicaApply(() => this.applyFullDumpRefreshUntracked(snapshotData));
+    }
+
+    async applyFullDumpRefreshUntracked(snapshotData){
+        this.assertSnapshotTables(snapshotData, 'full-dump refresh');
+        const dbType = (this.db && this.db.dbType) || 'indexer';
+        this.assertSnapshotSchemaVersion(snapshotData, dbType);
+        const tables = snapshotData.tables;
+        if(!Object.values(tables).some(rows => Array.isArray(rows) && rows.length))
+            return { changedMerkleEpochs: [] };
+
+        await this.db.beginTransaction();
+        try {
+            const changedMerkleEpochs = await this.changedMerkleEpochRanges(tables.merkle_epochs);
+            await this.insertSnapshotTables(tables);
+            if((await this.db.commitTransaction()) === false)
+                throw new Error('full-dump refresh: no open transaction at commit; nothing was committed');
+            return { changedMerkleEpochs };
+        } catch(e){
+            await rollbackPreservingError(this.db, e, 'Full-dump refresh');
+            throw e;
+        }
+    }
+
     async changedMerkleEpochRanges(rows){
         if(!rows || rows.length === 0) return [];
         let epochs = [];

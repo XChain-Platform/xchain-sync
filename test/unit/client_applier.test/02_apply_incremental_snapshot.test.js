@@ -166,6 +166,37 @@ function registerIncrementalSnapshotCases2(){
 }
 
 function registerMerkleEpochRefreshCases(){
+    it('inserts equal-tip pubkey dumps without changing existing rows', async function(){
+        const stored = new Map([[26962, 'existing-key']]);
+        db.insertRowValues = sinon.stub().callsFake(
+            async (table, columns, rowCount, args, useIgnore) => {
+                assert.strictEqual(table, 'pubkeys');
+                assert.strictEqual(useIgnore, true);
+                for(let offset = 0; offset < args.length; offset += columns.length){
+                    const row = Object.fromEntries(columns.map((column, i) => [column, args[offset + i]]));
+                    if(!stored.has(row.address_id)) stored.set(row.address_id, row.pubkey);
+                }
+                return { affectedRows: rowCount };
+            });
+
+        await applier.applyFullDumpRefresh({
+            schema_version: SCHEMA_VERSION.indexer,
+            block_height: 167287,
+            since_block: 167287,
+            tables: { pubkeys: [
+                { address_id: 26962, pubkey: 'changed-key' },
+                { address_id: 26963, pubkey: 'missing-key' }
+            ] }
+        });
+
+        assert.strictEqual(stored.get(26962), 'existing-key');
+        assert.strictEqual(stored.get(26963), 'missing-key');
+        assert.strictEqual(db.beginTransaction.calledOnce, true);
+        assert.strictEqual(db.commitTransaction.calledOnce, true);
+        assert.strictEqual(db.rollbackTransaction.called, false);
+        assert.strictEqual(db.doQuery.getCalls().some(call => /^DELETE\b/.test(call.args[0])), false);
+    });
+
     it('upserts only epoch rows and reports changed ranges', async function(){
         db.findMerkleEpochRoots = sinon.stub().resolves([{ epoch: 2, merkle_root: 'old' }]);
         const row = { id: 91, epoch: 2, start_block: 10, end_block: 19,

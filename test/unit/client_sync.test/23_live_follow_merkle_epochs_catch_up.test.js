@@ -56,9 +56,14 @@ async function testLiveFollowEpochCatchUp(){
         });
         await catchUp;
 
-        assert.strictEqual(applier.applyMerkleEpochsRefresh.calledOnce, true);
-        assert.strictEqual(applier.applyMerkleEpochsRefresh.firstCall.args[0], 1);
-        assert.deepStrictEqual(applier.applyMerkleEpochsRefresh.firstCall.args[1], [committedEpoch]);
+        assert.strictEqual(applier.applyFullDumpRefresh.calledOnce, true);
+        assert.deepStrictEqual(applier.applyFullDumpRefresh.firstCall.args[0], {
+            schema_version: 1,
+            block_height: 100,
+            since_block: 100,
+            tables: { merkle_epochs: [committedEpoch] }
+        });
+        assert.strictEqual(applier.applyMerkleEpochsRefresh.called, false);
         assert.strictEqual(applier.applyIncrementalSnapshot.called, false,
             'the current block and action rows must not be replayed through the full apply');
         assert.strictEqual(sync.downloadIncrementalCatchUp.firstCall.args[1], 100,
@@ -69,6 +74,66 @@ async function testLiveFollowEpochCatchUp(){
         await clock.tickAsync(1000);
         assert.strictEqual(sync.downloadIncrementalCatchUp.callCount, 1,
             'stopping the client must cancel periodic catch-up');
+}
+
+async function testEqualTipRefreshRestoresMissingPubkey(){
+    const stored = new Map([[26962, 'existing-key']]);
+    const received = [
+        { address_id: 26962, pubkey: 'changed-key' },
+        { address_id: 26963, pubkey: 'missing-key' }
+    ];
+    db.getLastBlock.resolves(167287);
+    applier.applyFullDumpRefresh.callsFake(async snapshot => {
+        for(const row of snapshot.tables.pubkeys){
+            if(!stored.has(row.address_id)) stored.set(row.address_id, row.pubkey);
+        }
+        return { changedMerkleEpochs: [] };
+    });
+    sinon.stub(sync, 'downloadIncrementalCatchUp').resolves({
+        snapshotData: {
+            schema_version: 1,
+            block_height: 167287,
+            since_block: 167287,
+            tables: {
+                blocks: [{ block_index: 167287 }],
+                actions: [{ action_index: 9001 }],
+                pubkeys: received,
+                events: [{ id: 12, event: 'REORG' }]
+            }
+        },
+        skipLookups: false
+    });
+
+    const result = await sync.downloadIncrementalCatchUpPass('source', 167287, 167287, true);
+
+    assert.strictEqual(result, null);
+    assert.strictEqual(stored.get(26962), 'existing-key', 'an existing pubkey must stay unchanged');
+    assert.strictEqual(stored.get(26963), 'missing-key', 'the missing pubkey must converge at the source tip');
+    assert.deepStrictEqual(applier.applyFullDumpRefresh.firstCall.args[0].tables, {
+        pubkeys: received,
+        events: [{ id: 12, event: 'REORG' }]
+    });
+    assert.strictEqual(applier.applyIncrementalSnapshot.called, false,
+        'equal-tip block-range tables must not reach the applier');
+}
+
+async function testStaleEqualTipDumpSkipsApply(){
+    db.getLastBlock.resolves(167288);
+    sinon.stub(sync, 'downloadIncrementalCatchUp').resolves({
+        snapshotData: {
+            schema_version: 1,
+            block_height: 167287,
+            since_block: 167287,
+            tables: { pubkeys: [{ address_id: 26963, pubkey: 'missing-key' }] }
+        },
+        skipLookups: false
+    });
+
+    const result = await sync.downloadIncrementalCatchUpPass('source', 167287, 167287, true);
+
+    assert.strictEqual(result, null);
+    assert.strictEqual(applier.applyFullDumpRefresh.called, false,
+        'a dump downloaded for an old committed tip must not apply');
 }
 
 async function testEmptyEpochRefreshSkipsApplyLock(){
@@ -89,6 +154,7 @@ async function testEmptyEpochRefreshSkipsApplyLock(){
 
     assert.strictEqual(result, null);
     assert.strictEqual(lock.called, false, 'an empty refresh must not take the apply lock');
+    assert.strictEqual(applier.applyFullDumpRefresh.called, false);
     assert.strictEqual(applier.applyMerkleEpochsRefresh.called, false);
     assert.strictEqual(applier.applyIncrementalSnapshot.called, false);
 }
@@ -98,6 +164,10 @@ describe('ClientSync live-follow merkle epoch catch-up', function(){
 
     it('periodically catches up late epoch roots without a stream gap, overlap, or resume',
         testLiveFollowEpochCatchUp);
+    it('restores a missing pubkey from a full dump while already at the source tip',
+        testEqualTipRefreshRestoresMissingPubkey);
+    it('skips an equal-tip full dump when the committed tip moved during download',
+        testStaleEqualTipDumpSkipsApply);
     it('skips an empty equal-tip epoch refresh without taking the apply lock',
         testEmptyEpochRefreshSkipsApplyLock);
 });
