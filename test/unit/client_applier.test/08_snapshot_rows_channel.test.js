@@ -37,10 +37,7 @@ function blockPayload(extra){
     }, extra);
 }
 
-describe('ClientApplier snapshot_rows channel @regression', function(){
-    beforeEach(function(){ sinon.stub(console, 'log'); sinon.stub(console, 'error'); });
-    afterEach(function(){ sinon.restore(); });
-
+function registerSnapshotRowPolicyTests(){
     it('allows only indexer pubkeys on the channel and nothing replica-local', function(){
         assert.deepStrictEqual([...allowedTables('snapshot_rows', 'indexer')], ['pubkeys']);
         assert.deepStrictEqual([...allowedTables('snapshot_rows', 'decoder')], []);
@@ -68,7 +65,9 @@ describe('ClientApplier snapshot_rows channel @regression', function(){
             assert.strictEqual(insert.called, false, table);
         }
     });
+}
 
+function registerSnapshotRowApplyTests(){
     it('ignores a payload with no channel', async function(){
         const applier = new ClientApplier(createMockDb(), new Utility());
         const insert = sinon.stub(applier, 'insertRows').resolves();
@@ -102,4 +101,11 @@ describe('ClientApplier snapshot_rows channel @regression', function(){
         assert.ok(apply.calledAfter(db.beginTransaction) && apply.calledBefore(db.commitTransaction));
         assert.deepStrictEqual(applier.insertRows.firstCall.args.slice(0, 2), ['pubkeys', [REVEALED]]);
     });
+}
+
+describe('ClientApplier snapshot_rows channel @regression', function(){
+    beforeEach(function(){ sinon.stub(console, 'log'); sinon.stub(console, 'error'); });
+    afterEach(function(){ sinon.restore(); });
+    registerSnapshotRowPolicyTests();
+    registerSnapshotRowApplyTests();
 });
