@@ -165,6 +165,56 @@ function registerIncrementalSnapshotCases2(){
     });
 }
 
+function registerPubkeyRefreshCases(){
+    it('inserts equal-tip pubkey dumps without changing existing rows', async function(){
+        const stored = new Map([[26963, 'existing-key']]);
+        db.findPubkeysByAddressIds = sinon.stub().callsFake(async ids =>
+            ids.filter(id => stored.has(id)).map(id => ({ address_id: id })));
+        db.insertRowValues = sinon.stub().callsFake(
+            async (table, columns, rowCount, args, useIgnore) => {
+                assert.strictEqual(table, 'pubkeys');
+                assert.strictEqual(useIgnore, true);
+                for(let offset = 0; offset < args.length; offset += columns.length){
+                    const row = Object.fromEntries(columns.map((column, i) => [column, args[offset + i]]));
+                    if(!stored.has(row.address_id)) stored.set(row.address_id, row.pubkey);
+                }
+                return { affectedRows: rowCount };
+            });
+
+        const missing = await applier.findMissingPubkeys([
+            { address_id: 26962, pubkey: 'missing-key' },
+            { address_id: 26963, pubkey: 'changed-key' }
+        ]);
+        await applier.applyPubkeyRefresh(SCHEMA_VERSION.indexer, missing);
+
+        assert.strictEqual(stored.get(26962), 'missing-key');
+        assert.strictEqual(stored.get(26963), 'existing-key');
+        assert.deepStrictEqual(missing, [{ address_id: 26962, pubkey: 'missing-key' }]);
+        assert.strictEqual(db.beginTransaction.calledOnce, true);
+        assert.strictEqual(db.commitTransaction.calledOnce, true);
+        assert.strictEqual(db.rollbackTransaction.called, false);
+        assert.strictEqual(db.doQuery.getCalls().some(call => /^DELETE\b/.test(call.args[0])), false);
+    });
+
+    it('rolls back a failed insert so the next refresh can retry', async function(){
+        const rows = [{ address_id: 7, pubkey: 'missing-key' }];
+        db.insertRowValues = sinon.stub();
+        db.insertRowValues.onFirstCall().rejects(new Error('pubkey insert failed'));
+        db.insertRowValues.onSecondCall().resolves({ affectedRows: 1 });
+
+        await assert.rejects(
+            () => applier.applyPubkeyRefresh(SCHEMA_VERSION.indexer, rows),
+            /pubkey insert failed/);
+        assert.strictEqual(db.rollbackTransaction.calledOnce, true);
+        assert.strictEqual(db.commitTransaction.called, false);
+
+        await applier.applyPubkeyRefresh(SCHEMA_VERSION.indexer, rows);
+
+        assert.strictEqual(db.beginTransaction.callCount, 2);
+        assert.strictEqual(db.commitTransaction.calledOnce, true);
+    });
+}
+
 function registerMerkleEpochRefreshCases(){
     it('upserts only epoch rows and reports changed ranges', async function(){
         db.findMerkleEpochRoots = sinon.stub().resolves([{ epoch: 2, merkle_root: 'old' }]);
@@ -207,5 +257,6 @@ describe('ClientApplier', function(){
         registerIncrementalSnapshotRepairCases();
         registerIncrementalSnapshotCases2();
     });
+    describe('applyPubkeyRefresh', registerPubkeyRefreshCases);
     describe('applyMerkleEpochsRefresh', registerMerkleEpochRefreshCases);
 });

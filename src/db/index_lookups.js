@@ -53,8 +53,13 @@ module.exports = {
      * @param {object} [conn] a connection to read on, when the caller holds one
      * @returns {Promise<object[]>} the driver's row array
      */
-    async findPubkeysByAddressIds(ids, conn){
-        return await this.doQuery("SELECT * FROM pubkeys WHERE address_id IN (" + ids.map(() => '?').join(',') + ")", ids, conn);
+    async findPubkeysByAddressIds(ids, conn, opts){
+        const columns = opts && opts.addressIdOnly ? 'address_id' : '*';
+        const queryOpts = opts && opts.rethrow ? { rethrow: true } : undefined;
+        const query = "SELECT " + columns + " FROM pubkeys WHERE address_id IN (" +
+            ids.map(() => '?').join(',') + ")";
+        return queryOpts ? await this.doQuery(query, ids, conn, queryOpts)
+            : await this.doQuery(query, ids, conn);
     },
 
     /**

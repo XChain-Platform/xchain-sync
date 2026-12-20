@@ -2714,7 +2714,8 @@ class ClientSync {
         return true;
     }
 
-    applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip, applySnapshot){
+    applyIncrementalCatchUpUnderLock(snapshotData, sinceBlock, dbTip, applySnapshot,
+            expectedReorgGeneration){
         return this.withApplyLock(async () => {
             if(this.incrementalCatchUpBlocked(sinceBlock)) return 'blocked';
             let currentTip = await this.db.getLastBlock(null, { rethrow: true });
@@ -2724,6 +2725,12 @@ class ClientSync {
             // A redelivered tip block can start its post-commit checks without moving
             // the tip, so the pass-level hold cannot see it; nothing applies above it.
             if(this.liveVerifyPendingAtOrBelow(currentTip)) return 'pending';
+            if(expectedReorgGeneration !== undefined &&
+                    expectedReorgGeneration !== this._reorgGeneration){
+                getLogger().info('Skipping incremental catch-up from block ' + sinceBlock +
+                    ': reorg generation moved during download');
+                return 'moved';
+            }
             if(currentTip === dbTip){
                 const apply = applySnapshot || (data => this.applier.applyIncrementalSnapshot(data));
                 const applied = await apply(snapshotData);
@@ -3051,23 +3058,30 @@ class ClientSync {
         this._catchUpTipMoved = true;
     }
 
-    async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip){
+    async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip,
+            reorgGeneration = this._reorgGeneration){
         let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
             source, sinceBlock, refreshCurrentTip);
         if(refreshCurrentTip && snapshotData.block_height === dbTip){
-            const rows = (snapshotData.tables && snapshotData.tables.merkle_epochs) || [];
-            if(rows.length === 0) return null;
-            const epochSnapshot = {
-                schema_version: snapshotData.schema_version,
-                block_height: dbTip,
-                since_block: dbTip,
-                tables: { merkle_epochs: rows }
-            };
+            const tables = snapshotData.tables || {};
+            const epochRows = Array.isArray(tables.merkle_epochs) ? tables.merkle_epochs : [];
+            const pubkeyRows = this.dbType === 'indexer' && Array.isArray(tables.pubkeys)
+                ? await this.applier.findMissingPubkeys(tables.pubkeys) : [];
+            if(epochRows.length === 0 && pubkeyRows.length === 0) return null;
+            const refreshData = { schema_version: snapshotData.schema_version };
             const applyResult = await this.applyIncrementalCatchUpUnderLock(
-                epochSnapshot,
+                refreshData,
                 dbTip,
                 dbTip,
-                data => this.applier.applyMerkleEpochsRefresh(data.schema_version, data.tables.merkle_epochs)
+                async data => {
+                    if(pubkeyRows.length)
+                        await this.applier.applyPubkeyRefresh(data.schema_version, pubkeyRows);
+                    const epochResult = epochRows.length
+                        ? await this.applier.applyMerkleEpochsRefresh(data.schema_version, epochRows)
+                        : { changedMerkleEpochs: [] };
+                    return epochResult;
+                },
+                reorgGeneration
             );
             await this.repairChangedSyncMetaAfterCatchUp(source, applyResult, dbTip);
             return null;
@@ -3110,7 +3124,7 @@ class ClientSync {
             // A periodic live refresh includes the committed tip so its full-dump epoch
             // rows can converge; ordinary catch-up keeps the inclusive boundary above it.
             const downloaded = await this.downloadIncrementalCatchUpPass(
-                source, sinceBlock, dbTip, refreshCurrentTip);
+                source, sinceBlock, dbTip, refreshCurrentTip, cursorGuard.reorgGeneration);
             if(!downloaded) return;
             const { snapshotData, skipLookups } = downloaded;
             sinceBlock = downloaded.sinceBlock;

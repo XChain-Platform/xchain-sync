@@ -13,8 +13,7 @@ const assert = require('assert');
 const sinon = require('sinon');
 const indexLookups = require('../../../src/db/index_lookups.js');
 
-describe('db/index_lookups', function(){
-
+function registerIndexLookupCases(){
     it('finds index transactions by id on the supplied connection', async function(){
         const rows = [{ id: 1 }, { id: 2 }, { id: 3 }];
         const conn = {};
@@ -44,7 +43,9 @@ describe('db/index_lookups', function(){
         ]);
         assert.strictEqual(context.doQuery.callCount, 1);
     });
+}
 
+function registerPubkeyLookupCases(){
     it('finds public keys for one address id on the supplied connection', async function(){
         const rows = [{ address_id: 6, pubkey: 'key' }];
         const conn = {};
@@ -59,6 +60,30 @@ describe('db/index_lookups', function(){
         ]);
         assert.strictEqual(context.doQuery.callCount, 1);
     });
+
+    it('rethrows address-id-only public key lookup failures', async function(){
+        const rejection = new Error('query failed');
+        const context = { doQuery: sinon.stub().callsFake(async (query, ids, conn, opts) => {
+            if(opts && opts.rethrow) throw rejection;
+            return [];
+        }) };
+        const ids = [6, 7];
+
+        await assert.rejects(
+            () => indexLookups.findPubkeysByAddressIds.call(
+                context, ids, undefined, { addressIdOnly: true, rethrow: true }),
+            error => error === rejection);
+
+        assert.deepStrictEqual(context.doQuery.firstCall.args, [
+            'SELECT address_id FROM pubkeys WHERE address_id IN (?,?)', ids, undefined, { rethrow: true }
+        ]);
+        assert.strictEqual(context.doQuery.callCount, 1);
+    });
+}
+
+describe('db/index_lookups', function(){
+    registerIndexLookupCases();
+    registerPubkeyLookupCases();
 });
 
 describe('db/index_lookups text and failure paths', function(){
