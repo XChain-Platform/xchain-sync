@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-20
+
 ### Fixed
 
+- A failed public key lookup during an equal-tip refresh now stops the refresh instead of writing from an uncertain key set.
 - Equal-tip refreshes insert missing public keys without replaying mutable full-dump tables.
 
 ## [1.0.7] - 2026-12-19
