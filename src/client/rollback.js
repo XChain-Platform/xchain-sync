@@ -34,7 +34,8 @@ const replicatedTables = require('../schema/replicated_tables');
 const { activationDelayBlocks, gasTickSymbol, coinTicker } = require('../consensus-constants');
 const { archiveHeadPredicate } = require('../consensus/state_hash');
 // The source's parent-pick predicate and fold floor, so the reset selects every head a chunk can stamp.
-const { archiveHeadPickPredicate, foldArchiveHeadFloor } = require('../consensus/archive_head_pick');
+const { archiveHeadPickPredicate, chunkedArchiveHeadPredicate,
+        foldArchiveHeadFloor } = require('../consensus/archive_head_pick');
 const { archiveAuthorScopeJoin, ARCHIVE_ROLLBACK_AUTHOR_SCOPE_ACTIVATION } = require('../consensus/gates/archive_rollback_author_scope_gate');
 const gateRegistry = require('../consensus/gate_registry');
 // The one schema-gap rule (errno 1146 missing table / 1054 missing column) the forward channels use.
@@ -851,7 +852,7 @@ class ClientRollback {
             const cooldownRefoldTickIds = await reverseCooldownMaturities(
                 this.db, block_index, this.network, this.coin);
 
-            // Restore the surviving archive head (v1, or a v3 fold row) stamped by an orphaned final chunk.
+            // Restore the surviving chunked archive head (v1, or a legacy v3 fold row) stamped by an orphaned final chunk.
             // Journaled heads recover their prior status; legacy heads become unverified.
             // This must run before the orphaned action rows are deleted below.
             if(firstActionIndex !== null){
@@ -869,6 +870,7 @@ class ClientRollback {
                             "JOIN index_statuses cs ON cs.id = c.status_id AND cs.status = 'valid' " +
                             authorScope +
                             "WHERE " + archiveHeadPickPredicate('p') +
+                            " AND " + chunkedArchiveHeadPredicate('p') +
                             " AND p.action_index < ? AND " + archiveHeadPredicate('p') +
                             " AND p.pre_archive_status_id IS NULL",
                             [firstActionIndex, foldArchiveHeadFloor(this.network, 'DOGE'), firstActionIndex]);
@@ -887,6 +889,7 @@ class ClientRollback {
                         "LEFT JOIN index_statuses us ON us.status = 'unverified' " +
                         "SET p.status_id = COALESCE(p.pre_archive_status_id, us.id), p.pre_archive_status_id = NULL " +
                         "WHERE " + archiveHeadPickPredicate('p') +
+                        " AND " + chunkedArchiveHeadPredicate('p') +
                         " AND p.action_index < ? AND " + archiveHeadPredicate('p') +
                         " AND COALESCE(p.pre_archive_status_id, us.id) IS NOT NULL",
                         // Bind in SQL order: the chunk join, the pick predicate's fold floor, then the parent bound.

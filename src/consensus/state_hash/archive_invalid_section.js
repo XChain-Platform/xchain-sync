@@ -21,6 +21,8 @@
  * id-independent across nodes.
  *
  * The version predicate covers the full ARCHIVE_HEAD_VERSIONS set.
+ * Form-2 rows are complete in one action and cannot receive a later chunk
+ * verdict, so the chunk join explicitly limits parents to row_root IS NULL.
  *
  * The chunk-height key remains gated on its own separate flag day: the legacy
  * `c.block_index` key is NEVER populated on a v2 continuation row, so this
@@ -33,6 +35,7 @@
 
 const { isArchiveInvalidHeightKeyActive, archiveHeadPredicate, ARCHIVE_HEAD_VERSIONS_SQL,
         ARCHIVE_CHUNK_HEIGHT_COL, ARCHIVE_CHUNK_HEIGHT_COL_LEGACY } = require('./activation');
+const { chunkedArchiveHeadPredicate } = require('../archive_head_pick');
 const { tolerantQuery } = require('./tolerant_query');
 
 async function collectAnchorInvalid(db, B, network, coin){
@@ -43,7 +46,8 @@ async function collectAnchorInvalid(db, B, network, coin){
         "JOIN anchor_actions c ON c.version = 2 AND c.match_batch_seq = p.match_batch_seq " +
         "JOIN index_statuses s ON s.id = p.status_id AND s.status = 'invalid_archive' " +
         "JOIN index_statuses cs ON cs.id = c.status_id AND cs.status = 'valid' " +
-        "WHERE " + archiveHeadPredicate('p') + " AND p.version " + ARCHIVE_HEAD_VERSIONS_SQL +
+        "WHERE " + archiveHeadPredicate('p') + " AND " + chunkedArchiveHeadPredicate('p') +
+        " AND p.version " + ARCHIVE_HEAD_VERSIONS_SQL +
         " AND " + chunkHeightCol + " BETWEEN ? AND ? " +
         "ORDER BY p.action_index ASC",
         [B, B]);

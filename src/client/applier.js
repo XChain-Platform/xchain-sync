@@ -890,7 +890,19 @@ class ClientApplier {
     }
 
     prepareInsertColumns(table, rows){
-        let columns = Object.keys(rows[0]);
+        // Preserve the first-seen wire order while admitting columns carried only
+        // by a later row in the batch. A v3 bundle can place checkpoint sections
+        // before its form-2 archive section, so a sparse fixture or transport must
+        // not lose row_root and row_count merely because the first row lacks them.
+        let columns = [];
+        let seenColumns = new Set();
+        for(const row of rows){
+            for(const column of Object.keys(row)){
+                if(seenColumns.has(column)) continue;
+                seenColumns.add(column);
+                columns.push(column);
+            }
+        }
         // Generated columns are the DATABASE's to compute. The source reads its rows
         // with SELECT *, so one rides the wire like any other column, and naming it in
         // the INSERT is errno 1906: harmless on a permissive server, a hard error under
