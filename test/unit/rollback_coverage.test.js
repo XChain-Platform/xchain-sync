@@ -908,7 +908,7 @@ describe('Rollback coverage guard @regression', function(){
             // drifts from it. Matches the indexer's template-literal splice and the sync
             // side's string concat.
             { name: 'archive-head pick predicate (forward parent pick)',
-              re: /WHERE (\$\{)?archiveHeadPickPredicate\( p \)\}?( AND (\$\{)?chunkedArchiveHeadPredicate\( p \)\}?)? AND p\.action_index < \?/ },
+              re: /WHERE (\$\{)?archiveHeadPickPredicate\( p \)\}? AND (\$\{)?chunkedArchiveHeadPredicate\( p \)\}? AND p\.action_index < \?/ },
             // Both sides bind the same DOGE fold floor the forward pick binds.
             { name: 'archive-head pick fold floor binding',
               re: /firstActionIndex, foldArchiveHeadFloor\((config\[ NETWORK \]|this\.network), DOGE \), firstActionIndex\]/ },
