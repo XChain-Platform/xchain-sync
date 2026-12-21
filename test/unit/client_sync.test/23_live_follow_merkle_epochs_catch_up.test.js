@@ -311,7 +311,7 @@ describe('ClientSync live-follow merkle epoch catch-up', function(){
         testReorgGenerationChangeSkipsApply);
     it('uses the cursor guard reorg generation captured before the committed-tip read',
         testReorgGenerationComesFromCursorGuard);
-    it('does not touch markets, attest rows, events, or lookup tables at the tip',
+    it('does not touch attest rows, events, or lookup tables at the tip',
         testEqualTipRefreshExcludesMutableAndLookupTables);
     it('skips the equal-tip pubkey apply when the existence lookup fails',
         testPubkeyLookupFailureSkipsApplyWithoutHalt);

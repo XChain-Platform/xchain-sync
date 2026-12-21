@@ -3058,6 +3058,27 @@ class ClientSync {
         this._catchUpTipMoved = true;
     }
 
+    // markets is a display aggregate no consensus check reads, so its equal-tip refresh
+    // never fails the pass: a failed read or upsert (its own transaction, rolled back)
+    // logs and waits for the next pass. Through the catch-up failure path, a repeated
+    // duplicate key would durably halt the replica and stop block application.
+    async equalTipChangedMarkets(rows){
+        try {
+            return await this.applier.findChangedMarkets(rows);
+        } catch(e){
+            getLogger().warn(util.format('Equal-tip markets read failed; retrying on the next refresh:', e));
+            return [];
+        }
+    }
+
+    async applyEqualTipMarkets(schemaVersion, changedRows, dumpRows, tip){
+        try {
+            await this.applier.applyMarketsRefresh(schemaVersion, changedRows, dumpRows, tip);
+        } catch(e){
+            getLogger().warn(util.format('Equal-tip markets refresh failed; retrying on the next refresh:', e));
+        }
+    }
+
     async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip,
             reorgGeneration = this._reorgGeneration){
         let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
@@ -3067,7 +3088,11 @@ class ClientSync {
             const epochRows = Array.isArray(tables.merkle_epochs) ? tables.merkle_epochs : [];
             const pubkeyRows = this.dbType === 'indexer' && Array.isArray(tables.pubkeys)
                 ? await this.applier.findMissingPubkeys(tables.pubkeys) : [];
-            if(epochRows.length === 0 && pubkeyRows.length === 0) return null;
+            // markets rides no per-block channel, so a replica that keeps pace with the
+            // source would otherwise hold the rows of its last real catch-up forever.
+            const marketRows = this.dbType === 'indexer' && Array.isArray(tables.markets) ? tables.markets : [];
+            const changedMarkets = await this.equalTipChangedMarkets(marketRows);
+            if(epochRows.length === 0 && pubkeyRows.length === 0 && changedMarkets.length === 0) return null;
             const refreshData = { schema_version: snapshotData.schema_version };
             const applyResult = await this.applyIncrementalCatchUpUnderLock(
                 refreshData,
@@ -3076,6 +3101,8 @@ class ClientSync {
                 async data => {
                     if(pubkeyRows.length)
                         await this.applier.applyPubkeyRefresh(data.schema_version, pubkeyRows);
+                    if(changedMarkets.length)
+                        await this.applyEqualTipMarkets(data.schema_version, changedMarkets, marketRows, dbTip);
                     const epochResult = epochRows.length
                         ? await this.applier.applyMerkleEpochsRefresh(data.schema_version, epochRows)
                         : { changedMerkleEpochs: [] };

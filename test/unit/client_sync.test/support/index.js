@@ -36,6 +36,8 @@ function createMockApplier(){
         applyFullDumpRefresh: sinon.stub().resolves(),
         findMissingPubkeys: sinon.stub().resolves([]),
         applyPubkeyRefresh: sinon.stub().resolves(),
+        findChangedMarkets: sinon.stub().resolves([]),
+        applyMarketsRefresh: sinon.stub().resolves(),
         applyMerkleEpochsRefresh: sinon.stub().resolves()
     };
 }
