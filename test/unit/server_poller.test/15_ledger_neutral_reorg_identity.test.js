@@ -130,7 +130,8 @@ describe('ServerPoller ledger-neutral reorg identity: restart and catch-up @regr
                 if(/FROM sync_meta WHERE block_index=\?/.test(sql) && args[0] === 100)
                     return [{ ledger_hash: 'l100', actions_hash: 'a100-old', contract_hash: 'c100' }];
                 return [];
-            })
+            }),
+            doQueryStrict(...args){ return this.doQuery(...args); }
         });
         const realLog = new TransparencyLog(logDb, 100);
         sinon.stub(realLog, 'pruneFrom').resolves();

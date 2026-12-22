@@ -20,6 +20,12 @@ function assignState(state){
     ({ sync, db, applier, config } = state);
 }
 
+function matchingTip(tip){
+    const hashes = { ledger_hash: 'ledger', actions_hash: 'actions', contract_hash: 'contract' };
+    db.getBlockHashRow.resolves(Object.assign({ block_index: tip, block_time: String(tip) }, hashes));
+    return Object.assign({ block_height: String(tip) }, hashes);
+}
+
 async function testLiveFollowEpochCatchUp(){
         const clock = sinon.useFakeTimers();
         config.WS_STATUS_INTERVAL = 1000;
@@ -99,7 +105,8 @@ async function testEqualTipRefreshRestoresMissingPubkey(){
                 events: [{ id: 12, event: 'REORG' }]
             }
         },
-        skipLookups: false
+        skipLookups: false,
+        tipHashes: matchingTip(167287)
     });
 
     const result = await sync.downloadIncrementalCatchUpPass('source', 167287, 167287, true);
@@ -125,7 +132,8 @@ async function testStaleEqualTipDumpSkipsApply(){
             since_block: 167287,
             tables: { pubkeys: [{ address_id: 26963, pubkey: 'missing-key' }] }
         },
-        skipLookups: false
+        skipLookups: false,
+        tipHashes: matchingTip(167287)
     });
 
     const result = await sync.downloadIncrementalCatchUpPass('source', 167287, 167287, true);
@@ -149,7 +157,8 @@ async function testNoMissingPubkeysSkipsApplyLock(){
             since_block: 100,
             tables: { pubkeys: [{ address_id: 7, pubkey: 'known-key' }] }
         },
-        skipLookups: false
+        skipLookups: false,
+        tipHashes: matchingTip(100)
     });
 
     const result = await sync.downloadIncrementalCatchUpPass('source', 100, 100, true);
@@ -175,7 +184,8 @@ async function testReorgGenerationChangeSkipsApply(){
                 since_block: 167287,
                 tables: { pubkeys: [{ address_id: 26963, pubkey: 'missing-key' }] }
             },
-            skipLookups: false
+            skipLookups: false,
+            tipHashes: matchingTip(167287)
         };
     });
 
@@ -219,7 +229,8 @@ async function testEqualTipRefreshExcludesMutableAndLookupTables(){
                 index_addresses: [{ id: 9, address: 'address' }]
             }
         },
-        skipLookups: false
+        skipLookups: false,
+        tipHashes: matchingTip(100)
     });
 
     await sync.downloadIncrementalCatchUpPass('source', 100, 100, true);
@@ -251,7 +262,8 @@ async function testPubkeyLookupFailureSkipsApplyWithoutHalt(){
             since_block: 100,
             tables: { pubkeys: [{ address_id: 9, pubkey: 'missing-key' }] }
         },
-        skipLookups: false
+        skipLookups: false,
+        tipHashes: matchingTip(100)
     });
 
     await sync.runIncrementalCatchUp(true, 'source');
@@ -279,7 +291,8 @@ async function testFailedPubkeyRefreshRetriesWithoutHalt(){
             since_block: 100,
             tables: { pubkeys: missing, merkle_epochs: [epoch] }
         },
-        skipLookups: false
+        skipLookups: false,
+        tipHashes: matchingTip(100)
     });
 
     await sync.runIncrementalCatchUp(true, 'source');

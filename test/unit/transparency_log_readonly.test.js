@@ -80,7 +80,7 @@ describe('TransparencyLog (read-only replica)', function(){
     let db, log;
 
     beforeEach(function(){
-        db  = withDbMixins({ doQuery: sinon.stub().resolves([]) });
+        db  = withDbMixins({ doQuery: sinon.stub().resolves([]), doQueryStrict(...args){ return this.doQuery(...args); } });
         log = new TransparencyLog(db, 100, true);
     });
 

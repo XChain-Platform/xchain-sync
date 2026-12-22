@@ -73,6 +73,21 @@ describe('token refold affected-tick parity', function(){
         assert.match(sql.issues, /LEFT JOIN index_addresses a4 ON \(a4\.id=m\.transfer_supply_id\)/);
         assert.match(sql.swaps, /m\.give_tick_id AS tick_id/);
     });
+});
+
+describe('token refold affected-tick parity', function(){
+    it('admits no-transaction ISSUE actions only above the replay gate', async function(){
+        const db = collectorDb({});
+        await tokenRefold.collectRefoldTickIds(db, 500, ['issues'],
+            { network: 'mainnet', coin: 'BTC', blockIndex: 100 });
+        await tokenRefold.collectRefoldTickIds(db, 500, ['issues'],
+            { network: 'regtest', coin: 'BTC', blockIndex: 100 });
+        const [legacy, active] = db.doQuery.getCalls().map(call => call.args[0]);
+        assert.match(legacy, /INNER JOIN transactions t1/);
+        assert.match(legacy, /a2\.id=t1\.source_id/);
+        assert.match(active, /LEFT JOIN transactions t1/);
+        assert.match(active, /a2\.id=a1\.source_id/);
+    });
 
     it('refolds a tick touched only by an orphaned mint', async function(){
         const surviving = [issue(100, { decimals: '8', max_supply: '1000' }), issue(300, { decimals: '2' })];
@@ -116,9 +131,9 @@ function tickQueryShape(sql){
     return { from: body[0], joins: body.slice(1), where: s.slice(where + 7), tickColumns };
 }
 
-async function replicaTickSql(){
+async function replicaTickSql(context){
     const db = collectorDb({});
-    await tokenRefold.collectRefoldTickIds(db, 500, TICK_TABLES);
+    await tokenRefold.collectRefoldTickIds(db, 500, TICK_TABLES, context);
     return Object.fromEntries(db.doQuery.getCalls().map(c => [/FROM ([a-z_]+) m/.exec(c.args[0])[1], c.args[0]]));
 }
 
@@ -127,16 +142,22 @@ describe('token refold affected-tick query shape parity', function(){
         const root = siblingCheckout(__dirname, '../../../../xchain-indexer');
         if(!skipOrFail(this, root, 'the indexer affected-tick shape guard')) return;
         const readSql = require(path.join(root.path, 'src/db/rollback/read_phase.js'));
-        const queryFor = (table) => readSql.entityQueryForLedgerTables(table) ||
-            readSql.entityQueryForTransferTables(table) || readSql.entityQueryForDexTables(table) ||
-            readSql.entityQueryForCoinpayTables(table);
-        const replica = await replicaTickSql();
-        assert.strictEqual(Object.keys(replica).length, 13, 'the shape guard must compare a nonempty ticker set');
-        for(const table of TICK_TABLES){
-            assert.ok(queryFor(table), table + ' has no indexer affected-tick query');
-            assert.deepStrictEqual(tickQueryShape(replica[table]), tickQueryShape(queryFor(table)),
-                table + ': refoldTickQuery (src/db/token_refold.js) no longer matches the indexer entityQueryFor*Tables ' +
-                '(src/db/rollback/read_phase.js); the replica would refold a different set of ticks');
+        for(const context of [
+            { network: 'mainnet', coin: 'BTC', blockIndex: 100 },
+            { network: 'regtest', coin: 'BTC', blockIndex: 100 },
+        ]){
+            const includeNoTx = context.network === 'regtest';
+            const queryFor = (table) => readSql.entityQueryForLedgerTables(table) ||
+                readSql.entityQueryForTransferTables(table, includeNoTx) ||
+                readSql.entityQueryForDexTables(table) || readSql.entityQueryForCoinpayTables(table);
+            const replica = await replicaTickSql(context);
+            assert.strictEqual(Object.keys(replica).length, 13,
+                context.network + ': the shape guard must compare a nonempty ticker set');
+            for(const table of TICK_TABLES){
+                assert.ok(queryFor(table), table + ' has no indexer affected-tick query');
+                assert.deepStrictEqual(tickQueryShape(replica[table]), tickQueryShape(queryFor(table)),
+                    context.network + ' ' + table + ': refoldTickQuery no longer matches the indexer query');
+            }
         }
     });
 

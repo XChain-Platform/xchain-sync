@@ -57,6 +57,17 @@ registry.addGate('consensus-constants.ACTIVATION_DELAY_BLOCKS_BY_COIN', 'constan
 registry.addGate('consensus-constants.BTC_STAKE_CAPABILITIES', 'constant', stakeCapabilities());
 registry.addGate('consensus-constants.GAS_TICK', 'constant', 'XCHAIN');
 registry.addGate('consensus-constants.VALIDATOR_QUERY_LIMIT', 'constant', coins.getCoinConfig('BTC', 'mainnet').VALIDATOR_QUERY_LIMIT);
+registry.addGate('issue_no_tx_replay_activation.ISSUE_NO_TX_REPLAY_ACTIVATION', 'height', {
+    mainnet: core.UNARMED,
+    'BTC:mainnet': core.UNARMED,
+    'LTC:mainnet': core.UNARMED,
+    'DOGE:mainnet': core.UNARMED,
+    testnet: core.UNARMED,
+    'BTC:testnet': core.UNARMED,
+    'LTC:testnet': core.UNARMED,
+    'DOGE:testnet': core.UNARMED,
+    regtest: 0,
+});
 registry.addGate('launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION', 'height', {
     mainnet: 980200,
     testnet: core.UNPINNED,

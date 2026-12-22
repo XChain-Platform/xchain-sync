@@ -65,8 +65,9 @@ describe('armed map v2: manifest completeness over src/', function () {
         // The state hash carrier is a facade over src/consensus/state_hash/, whose
         // activation and mutation collectors each read their rows from the registry,
         // so the scan counts those two files rather than the facade alone.
-        assert.strictEqual(shims.size, 17, 'the shim scan found ' + shims.size + ' files');
-        assert.strictEqual(shimKeys.size, 45, 'the shim scan found ' + shimKeys.size + ' keys');
+        // db/token_refold.js reads the no-transaction ISSUE replay row the same way.
+        assert.strictEqual(shims.size, 18, 'the shim scan found ' + shims.size + ' files');
+        assert.strictEqual(shimKeys.size, 46, 'the shim scan found ' + shimKeys.size + ' keys');
     });
 
     it('the shim keys equal the independent expected-key census', function () {

@@ -127,7 +127,7 @@ describe('sync_meta source API route guards and storage', function(){
     it('reads sync_meta rows in ascending block order within the range', async function(){
         let captured;
         let context = {
-            doQuery: async (query, args) => {
+            doQueryStrict: async (query, args) => {
                 captured = { query, args };
                 return [];
             }
@@ -137,5 +137,28 @@ describe('sync_meta source API route guards and storage', function(){
         assert.match(captured.query, /ORDER BY block_index ASC/);
         assert.match(captured.query, /LIMIT \?/);
         assert.deepStrictEqual(captured.args, [20, 30, 11]);
+    });
+});
+
+describe('sync_meta source API route guards and storage', function(){
+    it('propagates a strict range read failure', async function(){
+        const failure = new Error('source read failed');
+        const context = { doQueryStrict: async () => { throw failure; } };
+        await assert.rejects(
+            syncMeta.findSyncMetaRange.call(context, 20, 30, 11),
+            error => error === failure
+        );
+    });
+
+    it('returns an internal error when the range read fails', async function(){
+        const failure = new Error('source read failed');
+        let db = { findSyncMetaRange: async () => { throw failure; } };
+        await withServer('server', db, async base => {
+            let res = await get(base, '/transparency/indexer/bitcoin/regtest/source?from=20&to=30');
+            assert.strictEqual(res.status, 500);
+            const body = await res.json();
+            assert.strictEqual(body.code, 'INTERNAL_ERROR');
+            assert.strictEqual(Object.hasOwn(body, 'rows'), false);
+        });
     });
 });

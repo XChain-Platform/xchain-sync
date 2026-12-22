@@ -37,7 +37,11 @@ async function reconcile(ctx){
 }
 
 describe('ClientSync reconcileDispensers source block gate', function(){
-    beforeEach(function(){ sinon.stub(console, 'log'); sinon.stub(console, 'error'); });
+    beforeEach(function(){
+        sinon.stub(console, 'log');
+        sinon.stub(console, 'error');
+        sinon.stub(console, 'warn');
+    });
     afterEach(function(){ sinon.restore(); });
 
     it('skips and re-arms when the source height is ahead', async function(){
@@ -64,6 +68,68 @@ describe('ClientSync reconcileDispensers source block gate', function(){
         assert.strictEqual(ctx.applier.applyDispensersReplace.called, false);
         assert.strictEqual(ctx._dispenserReconcilePending, true);
     });
+});
+
+describe('ClientSync reconcileDispensers source block gate', function(){
+    beforeEach(function(){
+        sinon.stub(console, 'log');
+        sinon.stub(console, 'error');
+        sinon.stub(console, 'warn');
+    });
+    afterEach(function(){ sinon.restore(); });
+
+    it('refuses the replace when the replica halts during the download @regression', async function(){
+        sinon.stub(axios, 'get').resolves({ data: pinnedBody(100, 'hash100') });
+        let ctx = context();
+        ctx.withApplyLock = async fn => {
+            ctx._halted = { reason: 'test' };
+            return fn();
+        };
+
+        assert.strictEqual(await reconcile(ctx), false);
+        assert.strictEqual(ctx.applier.applyDispensersReplace.called, false);
+        assert.strictEqual(ctx._dispenserReconcilePending, true);
+        assert.strictEqual(ctx._lastDispenserReconcileAt, undefined);
+    });
+
+    it('refuses the replace when a halt lands during the block hash read @regression', async function(){
+        sinon.stub(axios, 'get').resolves({ data: pinnedBody(100, 'hash100') });
+        let ctx = context();
+        ctx.db.getBlockHashRow.callsFake(async () => {
+            ctx._halted = { reason: 'test' };
+            return { block_hash: 'hash100' };
+        });
+
+        assert.strictEqual(await reconcile(ctx), false);
+        assert.strictEqual(ctx.applier.applyDispensersReplace.called, false);
+        assert.strictEqual(ctx._dispenserReconcilePending, true);
+        assert.strictEqual(ctx._lastDispenserReconcileAt, undefined);
+    });
+
+    it('refuses a legacy unpinned dump on a halted replica @regression', async function(){
+        const body = Buffer.from(JSON.stringify({ schema_version: SCHEMA_VERSION.decoder,
+            has_more: false, rows: [{ tx_index: 1, address_id: 2 }] }));
+        sinon.stub(axios, 'get').resolves({ data: body });
+        let ctx = context();
+        ctx.withApplyLock = async fn => {
+            ctx._halted = { reason: 'test' };
+            return fn();
+        };
+
+        assert.strictEqual(await reconcile(ctx), false);
+        assert.strictEqual(ctx.applier.applyDispensersReplace.called, false);
+        assert.strictEqual(ctx._dispenserReconcilePending, true);
+        assert.strictEqual(ctx._lastDispenserReconcileAt, undefined);
+    });
+});
+
+describe('ClientSync reconcileDispensers source block gate', function(){
+    beforeEach(function(){
+        sinon.stub(console, 'log');
+        sinon.stub(console, 'error');
+        sinon.stub(console, 'warn');
+    });
+    afterEach(function(){ sinon.restore(); });
 
     it('replaces only at the same height and hash, then clears pending', async function(){
         sinon.stub(axios, 'get').resolves({ data: pinnedBody(100, 'hash100') });

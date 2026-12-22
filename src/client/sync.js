@@ -98,6 +98,23 @@ function decodedBodyLength(body){
     return Buffer.isBuffer(body) ? body.length : Buffer.byteLength(String(body));
 }
 
+function snapshotHeader(headers, name){
+    let value = null;
+    if(headers && typeof headers.get === 'function') value = headers.get(name);
+    else if(headers) value = headers[name];
+    return value === undefined || value === null || value === '' ? null : String(value);
+}
+
+function snapshotTipHeaders(headers){
+    return {
+        block_height: snapshotHeader(headers, 'x-block-height'),
+        ledger_hash: snapshotHeader(headers, 'x-ledger-hash'),
+        actions_hash: snapshotHeader(headers, 'x-actions-hash'),
+        contract_hash: snapshotHeader(headers, 'x-contract-hash'),
+        block_hash: snapshotHeader(headers, 'x-block-hash')
+    };
+}
+
 function nextDispenserCursor(page, previousTx, previousAddr, source){
     if(page.max_tx === undefined || page.max_tx === null ||
        page.max_addr === undefined || page.max_addr === null)
@@ -1136,7 +1153,7 @@ class ClientSync {
         if(await this.resumeSnapshotCrossCheck() === 'halted') return 'halted';
         // Every committed block above the last verified one recomputes before any catch-up:
         // the process may have stopped between a commit and its verification. A halt or a
-        // hold leaves the replica at its stored tip; live-follow then refuses to advance.
+        // hold leaves the replica at its stored tip; live-follow re-heals before it walks.
         if(await this.verifyUnverifiedTail() !== 'ok') return;
         if(this._stopping) return 'stopped';
         getLogger().info('Resuming from block ' + this.lastAppliedBlock);
@@ -2318,6 +2335,7 @@ class ClientSync {
 
     applyLookupPage(table, rows, expected, repairing, guard){
         return this.withApplyLock(async () => {
+            if(this._halted) return false;
             if(guard && guard.reorgGeneration !== this._reorgGeneration) return false;
             await this.applier.applyIncrementalSnapshot({
                 schema_version: expected,
@@ -2366,6 +2384,7 @@ class ClientSync {
             }
             let pages = 0;
             while(true){
+                if(this._halted) return false;
                 let response;
                 try {
                     response = await this.fetchLookupPage(source, table, afterId, pageSize, maxBlock);
@@ -2399,7 +2418,7 @@ class ClientSync {
             if(Number.isInteger(this._verifiedTip) && this._verifiedTip >= committedTip) return 'ok';
             const guard = { reorgGeneration: this._reorgGeneration };
             const paged = await this.syncLookupTablesPaged(source, { tip: committedTip }, guard);
-            return paged === false ? 'moved' : 'ok';
+            return paged === false ? (this._halted ? 'halted' : 'moved') : 'ok';
         } catch(e){
             if(attempted && this.catchUpFailoverPeer(source, e, committedTip, attempted) !== null) throw e;
             if(this.isLookupPageOverflow(e)) await this.haltOnLookupPageTooLarge(source, e);
@@ -2573,7 +2592,7 @@ class ClientSync {
             throw this.corruptSnapshotBodyError('Snapshot download truncated or corrupt from ' + source +
                 ' (JSON.parse failed; likely a network interruption mid-transfer): ' + parseErr.message);
         }
-        return { snapshotData, skipLookups };
+        return { snapshotData, skipLookups, tipHashes: snapshotTipHeaders(response.headers) };
     }
 
     syncMetaRepairFloor(tip){
@@ -3079,20 +3098,51 @@ class ClientSync {
         }
     }
 
+    async equalTipSourceVerdict(snapshotData, tipHashes, dbTip){
+        if(this.dbType !== 'indexer') return 'match';
+        const source = tipHashes || {};
+        if(source.block_height !== null && source.block_height !== undefined &&
+                (!/^\d+$/.test(source.block_height) || Number(source.block_height) !== dbTip))
+            return 'mismatch';
+        const fields = ['ledger_hash', 'actions_hash', 'contract_hash'];
+        if(fields.some(field => source[field] === null || source[field] === undefined)) return 'unresolved';
+        const local = await this.db.getBlockHashRow(dbTip, null, { rethrow: true });
+        if(!local) return 'unresolved';
+        if(fields.some(field => local[field] != null && String(local[field]) !== source[field]))
+            return 'mismatch';
+        if(fields.some(field => local[field] === null || local[field] === undefined)) return 'unresolved';
+        const blocks = snapshotData && snapshotData.tables && snapshotData.tables.blocks;
+        const sourceBlock = Array.isArray(blocks)
+            ? blocks.find(row => row && Number(row.block_index) === dbTip) : null;
+        if(sourceBlock && sourceBlock.block_time != null){
+            if(local.block_time == null) return 'unresolved';
+            if(String(sourceBlock.block_time) !== String(local.block_time)) return 'mismatch';
+        }
+        return 'match';
+    }
+
     async downloadIncrementalCatchUpPass(source, sinceBlock, dbTip, refreshCurrentTip,
             reorgGeneration = this._reorgGeneration){
-        let { snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(
+        let { snapshotData, skipLookups, tipHashes } = await this.downloadIncrementalCatchUp(
             source, sinceBlock, refreshCurrentTip);
         if(refreshCurrentTip && snapshotData.block_height === dbTip){
             const tables = snapshotData.tables || {};
             const epochRows = Array.isArray(tables.merkle_epochs) ? tables.merkle_epochs : [];
-            const pubkeyRows = this.dbType === 'indexer' && Array.isArray(tables.pubkeys)
+            const hasPubkeyDump = this.dbType === 'indexer' && Array.isArray(tables.pubkeys);
+            const checkTip = this.dbType === 'indexer' && (hasPubkeyDump || epochRows.length > 0);
+            const tipVerdict = checkTip
+                ? await this.equalTipSourceVerdict(snapshotData, tipHashes, dbTip) : 'unresolved';
+            if(tipVerdict !== 'match' && (hasPubkeyDump || tipVerdict === 'mismatch'))
+                getLogger().warn('Skipping equal-tip fork-sensitive refresh from ' + source +
+                    ' at block ' + dbTip + ': source tip is ' + tipVerdict);
+            const pubkeyRows = hasPubkeyDump && tipVerdict === 'match'
                 ? await this.applier.findMissingPubkeys(tables.pubkeys) : [];
+            const refreshEpochRows = tipVerdict === 'mismatch' ? [] : epochRows;
             // markets rides no per-block channel, so a replica that keeps pace with the
             // source would otherwise hold the rows of its last real catch-up forever.
             const marketRows = this.dbType === 'indexer' && Array.isArray(tables.markets) ? tables.markets : [];
             const changedMarkets = await this.equalTipChangedMarkets(marketRows);
-            if(epochRows.length === 0 && pubkeyRows.length === 0 && changedMarkets.length === 0) return null;
+            if(refreshEpochRows.length === 0 && pubkeyRows.length === 0 && changedMarkets.length === 0) return null;
             const refreshData = { schema_version: snapshotData.schema_version };
             const applyResult = await this.applyIncrementalCatchUpUnderLock(
                 refreshData,
@@ -3103,8 +3153,8 @@ class ClientSync {
                         await this.applier.applyPubkeyRefresh(data.schema_version, pubkeyRows);
                     if(changedMarkets.length)
                         await this.applyEqualTipMarkets(data.schema_version, changedMarkets, marketRows, dbTip);
-                    const epochResult = epochRows.length
-                        ? await this.applier.applyMerkleEpochsRefresh(data.schema_version, epochRows)
+                    const epochResult = refreshEpochRows.length
+                        ? await this.applier.applyMerkleEpochsRefresh(data.schema_version, refreshEpochRows)
                         : { changedMerkleEpochs: [] };
                     return epochResult;
                 },
@@ -3115,7 +3165,7 @@ class ClientSync {
         }
         if(refreshCurrentTip){
             sinceBlock = dbTip + 1;
-            ({ snapshotData, skipLookups } = await this.downloadIncrementalCatchUp(source, sinceBlock));
+            ({ snapshotData, skipLookups, tipHashes } = await this.downloadIncrementalCatchUp(source, sinceBlock));
         }
         return { snapshotData, skipLookups, sinceBlock };
     }
@@ -4208,6 +4258,10 @@ class ClientSync {
         }
         let skipReason = null;
         await this.withApplyLock(async () => {
+            if(this._halted){
+                skipReason = 'replica halted during download';
+                return;
+            }
             if(anchor.mode === 'pinned' && Number(this.lastAppliedBlock) !== Number(startHeight)){
                 skipReason = 'replica advanced from block ' + startHeight + ' during download';
                 return;
@@ -4218,6 +4272,10 @@ class ClientSync {
                     skipReason = 'replica block hash changed at block ' + startHeight;
                     return;
                 }
+            }
+            if(this._halted){
+                skipReason = 'replica halted before dispensers replace';
+                return;
             }
             await this.applier.applyDispensersReplace(all);
         });
@@ -5916,6 +5974,16 @@ class ClientSync {
     // over them passes. In steady state the marker equals the tip and nothing is read.
     async liveBlockBlockedByUnverifiedTail(event){
         if(!this.tracksVerifiedTip() || this.verifiedThroughLastApplied()) return false;
+        const healed = await this.healTailLookupsBeforeWalk(this.primarySource(), this.lastAppliedBlock);
+        if(healed !== 'ok'){
+            if(healed === 'moved'){
+                this._catchUpPending = true;
+                this._catchUpTipMoved = true;
+            }
+            getLogger().error('Not applying block ' + (event && event.block_index) + ' to ' + this.replicaLabel() +
+                ': tail lookups are not healed' + (this._halted ? ' (halted)' : ' yet'));
+            return true;
+        }
         if(await this.verifyUnverifiedTail() === 'ok') return false;
         getLogger().error('Not applying block ' + (event && event.block_index) + ' to ' + this.replicaLabel() +
             ': committed blocks below it are not verified' + (this._halted ? ' (halted)' : ' yet'));

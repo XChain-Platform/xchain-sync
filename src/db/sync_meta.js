@@ -259,7 +259,9 @@ module.exports = {
     },
 
     async findSyncMetaRange(startBlock, endBlock, limit){
-        return await this.doQuery(
+        // Both callers treat an empty range as authoritative, so a query fault
+        // must not collapse to the same result as a genuinely empty range.
+        return await this.doQueryStrict(
             `SELECT block_index, block_time, ledger_hash, actions_hash, contract_hash, logged_at
              FROM sync_meta
              WHERE block_index >= ? AND block_index <= ?

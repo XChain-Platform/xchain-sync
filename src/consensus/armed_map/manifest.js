@@ -43,6 +43,7 @@ const EXPECTED_KEYS = Object.freeze([
     'cooldown_maturity_escrow_reversal_activation.COOLDOWN_MATURITY_ESCROW_REVERSAL_ACTIVATION',
     'equivocation_header.ENGINE_TAGS',
     'equivocation_header.EQUIV_HEADER_ACTIVATION',
+    'issue_no_tx_replay_activation.ISSUE_NO_TX_REPLAY_ACTIVATION',
     'launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION',
     'launch_validator_set.LAUNCH_VALIDATOR_SET_LIFT_HEIGHT',
     'launch_validator_set.MAINNET_LAUNCH_VALIDATOR_PUBKEYS',

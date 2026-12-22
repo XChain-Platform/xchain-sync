@@ -151,10 +151,11 @@ describe('Tier 2 - ClientRollback @tier2', function () {
                     // Only in-transaction queries are fault-injected. The bootstrap_base
                     // floor read before beginTransaction is deliberately strict (a fault
                     // there aborts the rollback; see the sibling property below).
+                    // Savepoint statements name no table or column, so they cannot hit a schema gap.
                     let callCount = 0;
                     let failSet = new Set(failIndices);
                     db.doQuery.callsFake(async (query) => {
-                        if (!db.beginTransaction.called) return [];
+                        if (!db.beginTransaction.called || /\bSAVEPOINT\b/.test(query)) return [];
                         callCount++;
                         if (failSet.has(callCount)) {
                             const e = new Error('fuzz-schema-gap: unknown table/column');
