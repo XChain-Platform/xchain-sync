@@ -35,6 +35,15 @@
  *       A v25 follower has no column to store the digest and drops the value that archive wrapper
  *       verification needs. The migration is mode=auto, ships with the next fleet release, and leaves decoder at 5.
  *
+ *  27 - (indexer only) archive anchor rows now carry nullable `row_root` and `row_count`, the
+ *       form-2 archive row commitment added by the 2026-12-19-anchor-actions-row-root migration.
+ *       A v26 follower has no columns to store them and fails the anchor_actions row with an
+ *       unknown-column error until a schema refresh adds them from the source DDL. The same
+ *       frontier date carries 2026-12-19-anchor-root-row-mirror, which creates the hub-mirrored
+ *       anchor_root_batches and anchor_root_rows tables; they reach an indexer from the hub feed,
+ *       never from the sync wire, so they change no replicated payload. Both migrations are
+ *       mode=auto and ship with the next fleet release. Decoder is unaffected and stays at 5.
+ *
  * Index-only frontier record (no further version bump):
  *       2026-12-05-explorer-read-indexes adds only non-unique secondary indexes to
  *       the replicated `blocks`, `contracts` and `contract_executions` tables, so it
@@ -69,6 +78,6 @@
 
 const MIGRATION_FRONTIER = require('./migration_frontier');
 
-const SCHEMA_VERSION = { indexer: 26, decoder: 5 };
+const SCHEMA_VERSION = { indexer: 27, decoder: 5 };
 
 module.exports = { SCHEMA_VERSION, MIGRATION_FRONTIER };

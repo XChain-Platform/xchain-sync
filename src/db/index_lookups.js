@@ -14,7 +14,8 @@
  *
  * The index lookup tables a forward payload is hydrated from: the transaction
  * and address index rows a block references by id, and the public keys held by
- * the addresses it references. Every query takes an id list whose length is
+ * the addresses it references, plus the markets stamps the equal-tip refresh
+ * compares against a full dump. Every query takes an id list whose length is
  * only known at run time, so its placeholders are built per call.
  *
  * A Database mixin: every method below is installed on Database.prototype by
@@ -60,6 +61,21 @@ module.exports = {
             ids.map(() => '?').join(',') + ")";
         return queryOpts ? await this.doQuery(query, ids, conn, queryOpts)
             : await this.doQuery(query, ids, conn);
+    },
+
+    /**
+     * The identity and refresh stamp of each listed markets row the replica holds.
+     * markets is the source's per-pair price and 24h aggregate, recomputed in place
+     * and shipped only as a full-dump snapshot table.
+     *
+     * @param {Array<number|string>} ids markets ids, at least one
+     * @returns {Promise<object[]>} the driver's row array, rows of
+     *   { id, tick1_id, tick2_id, coin1_id, coin2_id, last_updated }
+     */
+    async findMarketStampsByIds(ids){
+        return await this.doQuery(
+            'SELECT id, tick1_id, tick2_id, coin1_id, coin2_id, last_updated FROM markets WHERE id IN (' +
+                ids.map(() => '?').join(',') + ')', ids, undefined, { rethrow: true });
     },
 
     /**

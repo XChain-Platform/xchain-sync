@@ -68,6 +68,14 @@ function statsDatabase(db){
     return db;
 }
 
+// A markets row's identity and refresh stamp as one comparable string, the same for a
+// wire row and a driver row of the same values.
+function marketStamp(row){
+    return ['id', 'tick1_id', 'tick2_id', 'coin1_id', 'coin2_id', 'last_updated']
+        .map(column => (row[column] === null || row[column] === undefined) ? '' : String(row[column]))
+        .join('|');
+}
+
 function boundedStatsRange(snapshotData){
     const from = Number(snapshotData.since_block);
     const to = Number(snapshotData.block_height == null
@@ -730,6 +738,54 @@ class ClientApplier {
         }
     }
 
+    // The dumped markets rows this replica does not hold as sent: new pairs, and rows
+    // whose pair, coins or last_updated differ. The source stamps last_updated on every
+    // recompute of a pair, so an equal stamp means equal figures and the row is skipped.
+    // markets has no per-block stream channel, so a replica that stays at the source tip
+    // gets it only through this refresh.
+    async findChangedMarkets(rows){
+        if(!Array.isArray(rows) || rows.length === 0) return [];
+        const ids = [...new Set(rows.map(row => String(row.id)))];
+        const held = new Map();
+        for(let i = 0; i < ids.length; i += 500){
+            const found = await this.db.findMarketStampsByIds(ids.slice(i, i + 500));
+            for(const row of found || []) held.set(String(row.id), marketStamp(row));
+        }
+        return rows.filter(row => held.get(String(row.id)) !== marketStamp(row));
+    }
+
+    async applyMarketsRefresh(schemaVersion, changedRows, dumpRows, asOfBlock){
+        return await this.trackReplicaApply(
+            () => this.applyMarketsRefreshUntracked(schemaVersion, changedRows, dumpRows, asOfBlock));
+    }
+
+    // Upsert the changed rows, then reconcile the market stats read model from the whole
+    // dump: its markets family reads the dump as the complete table, so a partial list
+    // would drop the stats rows of every market it left out.
+    async applyMarketsRefreshUntracked(schemaVersion, changedRows, dumpRows, asOfBlock){
+        const dbType = (this.db && this.db.dbType) || 'indexer';
+        const expectedVersion = SCHEMA_VERSION[dbType];
+        if(schemaVersion !== expectedVersion){
+            throw new Error('Schema version mismatch: server=' + schemaVersion + ' client=' + expectedVersion +
+                '; restart the validator after upgrading the server');
+        }
+        if(!Array.isArray(changedRows) || changedRows.length === 0) return;
+
+        await this.db.beginTransaction();
+        try {
+            await this.insertRows('markets', changedRows);
+            if(statsHooksEnabled()){
+                await stats.refreshFromDump(statsDatabase(this.db), { markets: dumpRows },
+                    { coin: this.coinTicker, network: this.network, asOfBlock });
+            }
+            if((await this.db.commitTransaction()) === false)
+                throw new Error('markets refresh: no open transaction at commit; nothing was committed');
+        } catch(e){
+            await rollbackPreservingError(this.db, e, 'Markets refresh');
+            throw e;
+        }
+    }
+
     async changedMerkleEpochRanges(rows){
         if(!rows || rows.length === 0) return [];
         let epochs = [];
@@ -890,7 +946,19 @@ class ClientApplier {
     }
 
     prepareInsertColumns(table, rows){
-        let columns = Object.keys(rows[0]);
+        // Preserve the first-seen wire order while admitting columns carried only
+        // by a later row in the batch. A v3 bundle can place checkpoint sections
+        // before its form-2 archive section, so a sparse fixture or transport must
+        // not lose row_root and row_count merely because the first row lacks them.
+        let columns = [];
+        let seenColumns = new Set();
+        for(const row of rows){
+            for(const column of Object.keys(row)){
+                if(seenColumns.has(column)) continue;
+                seenColumns.add(column);
+                columns.push(column);
+            }
+        }
         // Generated columns are the DATABASE's to compute. The source reads its rows
         // with SELECT *, so one rides the wire like any other column, and naming it in
         // the INSERT is errno 1906: harmless on a permissive server, a hard error under

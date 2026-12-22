@@ -19,6 +19,22 @@ const crypto = require('crypto');
 const checkpoint = require('../../../src/checkpoint');
 
 describe('vendored checkpoint verifier fold-wrapper canonical @regression', function(){
+    it('pins the archive row root suffix and distinct root-form round id', function(){
+        const base = { chain: 'BTC', network: 'regtest', block_index: 100,
+            block_hash: 'c0'.repeat(32), ledger_hash: 'a1'.repeat(32),
+            actions_hash: 'b2'.repeat(32), contract_hash: 'c3'.repeat(32),
+            checkpoint_seq: 7, snapshot_block: 100,
+            state_root: 'd4'.repeat(32), state_root_version: 1,
+            block_merkle_root: 'e5'.repeat(32), block_merkle_version: 1 };
+        const fold = { match_batch_seq: 42, row_count: 8, match_count: 2,
+            row_root: 'D4C7EFE805D2510EC8A60819CC3FB70FD0EEE3F5232901B5C0CF9CCF34C78CDC' };
+        const raw = ['XCHECKPOINT', 'BTC', 'regtest', '100', 'c0'.repeat(32), 'a1'.repeat(32),
+            'b2'.repeat(32), 'c3'.repeat(32), '7', '100', 'd4'.repeat(32), '1', 'e5'.repeat(32), '1'].join('|');
+        assert.strictEqual(checkpoint.canonicalCheckpoint(Object.assign({}, base, { fold_archive: fold })),
+            'EQUIV|XCHECKPOINT|BTC|regtest|100|7|42|R|0||' + raw
+            + '|XCAROOT1|42|8|2|d4c7efe805d2510ec8a60819cc3fb70fd0eee3f5232901b5c0cf9ccf34c78cdc');
+    });
+
     // Pin the fold-wrapper bytes on regtest, where CHECKPOINT_COMMITMENT and EQUIV arm at genesis:
     // the batch fields follow the roots, the CRC is lowercased and the round id gains the seq.
     // The expected string is written from the spec parts, the same literal as the SDK's vector.

@@ -116,6 +116,15 @@
 
 const lifecycle = require('../table_lifecycle');
 
+// These hub-mirror tables never ride a sync payload, but a follower can run its
+// own hub_db_sync subscription and therefore needs their source DDL admitted by
+// schema healing. Keep the exception narrow: adding every hub-mirror table here
+// would silently change the established channel boundary.
+const ANCHOR_ROOT_SCHEMA_TABLES = Object.freeze([
+    'anchor_root_batches',
+    'anchor_root_rows'
+]);
+
 // Per-block replicated table topology by dbType. ServerPoller consumes the
 // structured form (it needs the per-scope split for its index joins); the
 // verification path consumes the flattened union via getReplicatedTables().
@@ -207,6 +216,7 @@ function getSchemaHealingTables(dbType){
     const tables = new Set(getReplicatedTables(type));
     if(type === 'indexer'){
         for(const table of lifecycle.tablesWhere(row => row.replication === 'snapshot')) tables.add(table);
+        for(const table of ANCHOR_ROOT_SCHEMA_TABLES) tables.add(table);
     }
     return [...tables];
 }
@@ -350,5 +360,6 @@ function lookupCursorColumn(table){
 module.exports = {
     getTopology, getReplicatedTables, getSchemaHealingTables, getInfraTables,
     missingReplicatedTables, lookupCursorColumn,
-    contentParityPlan, contentParityExclusions, OPERATIONAL_LOG_TABLES
+    contentParityPlan, contentParityExclusions, OPERATIONAL_LOG_TABLES,
+    ANCHOR_ROOT_SCHEMA_TABLES
 };

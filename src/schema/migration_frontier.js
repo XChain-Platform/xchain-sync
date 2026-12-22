@@ -16,7 +16,7 @@
 
 module.exports = {
     indexer: {
-        through: '2026-12-06',
+        through: '2026-12-19',
         before: [
             '2026-05-30-balances-composite-index.sql',
             '2026-06-03-unique-full-column-index-addresses.sql',
@@ -100,22 +100,28 @@ module.exports = {
             '2026-12-03-deploy-chunk-bounded-read-index.sql',
             '2026-12-05-contract-delegation-slot-composite-idx.sql',
             '2026-12-05-explorer-read-indexes.sql',
-            '2026-12-05-stats-read-model-tables.sql'
-        ],
-        accounted: [
+            '2026-12-05-stats-read-model-tables.sql',
             '2026-12-06-anchor-actions-body-sha256.sql',
             '2026-12-06-balances-numeric-amount-index.sql',
             '2026-12-06-validator-detail-token-send-indexes.sql'
         ],
+        accounted: [
+            '2026-12-19-anchor-actions-row-root.sql',
+            '2026-12-19-anchor-root-row-mirror.sql'
+        ],
         hashes: {
+            '2026-12-19-anchor-actions-row-root.sql':
+                '4ba47365dd94fd97c4f47da8f1098af102d7a4f577243acd07ab835d5fde9a03',
+            '2026-12-19-anchor-root-row-mirror.sql':
+                '347d0975710a0c3ec340b57ae2278bf420edc5fbdd81297d25be50e0de0af415'
+        },
+        historicalHashes: {
             '2026-12-06-anchor-actions-body-sha256.sql':
                 'ac0d90f2ebd7c04da850eac999860018a41dfb4e5c9bdf67f77aeede31b5294f',
             '2026-12-06-balances-numeric-amount-index.sql':
                 'bb362657f7ac6b0b0d6d2aea61a2fc58fe2fe2938d03cbe73f44b48ae787c772',
             '2026-12-06-validator-detail-token-send-indexes.sql':
-                '76cae74d21987cd7c43ec72149de8838ac5e5864657c3de4e232adcac5b93451'
-        },
-        historicalHashes: {
+                '76cae74d21987cd7c43ec72149de8838ac5e5864657c3de4e232adcac5b93451',
             '2026-12-05-explorer-read-indexes.sql':
                 '84412981ba042f4b03f39136d0bc7cd3ea28a48381859e07d93feccf964f8098',
             '2026-12-05-stats-read-model-tables.sql':

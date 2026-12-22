@@ -35,20 +35,20 @@ const VENUE_ENV = { XC_ROLLCALL_REGTEST_ACTIVATION: 'armed', XC_ROLLCALL_GATES_R
 const SHARED_ROW_FILES = ['shared_rows.js', 'shared_rows_1.js', 'shared_rows_2.js',
     'shared_rows_3.js', 'shared_rows_4.js', 'shared_rows_5.js'];
 const INDEXER_CANONICAL_BLOBS = {
-    'shared_rows.js':   '8b68fdbee5a30a04857e1906ce739b921914cb0f',
+    'shared_rows.js':   '68049ca46793eef7c62b53a6297e80f2ea410300',
     'shared_rows_1.js': '74f9b3d2fe630209f61a202a185076c8b9bbee31',
     'shared_rows_2.js': 'a122154e5c35f5d0c93a66d0d4fbad4105ffb96a',
     'shared_rows_3.js': '5b175c89a5663d0cba3eea7277efdb3bd5e29455',
     'shared_rows_4.js': 'd93c0a052a855ee5f94218722001767f8e22dbd7',
-    'shared_rows_5.js': '3939c4f708a652595441c78685ee0c7f036ef19f',
+    'shared_rows_5.js': '9fc0f51be07f6048c1b1f2a84f605a1fad611f97',
 };
 const INDEXER_CANONICAL_SHA256 = {
-    'shared_rows.js':   '0254f4ce8e68ffebc9701062ff61f5a7f0ba32fff90b184d4d183c13a4f0e281',
+    'shared_rows.js':   'f76b237d538fe519e51c83501c5568ca113e715a709c33dea641998b4a1d1845',
     'shared_rows_1.js': '9f5e50407eb9e3a13785c7f15e716e50849fdff1be853ed3080904e1d90e7267',
     'shared_rows_2.js': 'f9a773b6b9b343b9774bc13bd9a4d62c08235a9bec1e1511bb423ef4aa6a54c4',
     'shared_rows_3.js': '383eb2c9428da240376f2c2045f327fa606f64754a70bab3d5d759ba5e6b3c84',
     'shared_rows_4.js': '08ac0daf9b23d58149f066f4e1ee7817ab3a4237f44a2ced6c42e1d30a359356',
-    'shared_rows_5.js': 'bde89a72080f910794eda78b0b5652ed404ff5ff6353ed7240fd82a94e777a06',
+    'shared_rows_5.js': '21a15d6d1147d4c0c22bf4b402305d2d9fa40a7d4e673a6386c633628eaeb33c',
 };
 
 const READ_V2 = 'const r = require(process.argv[1]).computeArmedMapFingerprint();' +

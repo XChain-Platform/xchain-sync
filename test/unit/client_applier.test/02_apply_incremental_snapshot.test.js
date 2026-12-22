@@ -248,6 +248,67 @@ function registerMerkleEpochRefreshCases(){
         assert.strictEqual(db.commitTransaction.called, false);
     });
 }
+function marketRow(id, tick1, tick2, lastUpdated, price){
+    return { id, tick1_id: tick1, tick2_id: tick2, coin1_id: 4, coin2_id: 4,
+        tick1_price: price, tick2_price: price, last_updated: lastUpdated };
+}
+
+function registerMarketsRefreshCases(){
+    it('finds new and re-stamped markets rows and skips the ones held as sent', async function(){
+        db.findMarketStampsByIds = sinon.stub().resolves([
+            { id: 2, tick1_id: 0, tick2_id: 17, coin1_id: 4, coin2_id: 4, last_updated: 1797743739 },
+            { id: 3, tick1_id: 0, tick2_id: 19, coin1_id: 4, coin2_id: 4, last_updated: 1797800000 }
+        ]);
+        const restamped = marketRow(2, 0, 17, 1797872417, '0.5');
+        const held = marketRow(3, 0, 19, '1797800000', '0.25');
+        const added = marketRow(9, 0, 42, 1797857620, '1');
+
+        const changed = await applier.findChangedMarkets([restamped, held, added]);
+
+        assert.deepStrictEqual(changed, [restamped, added]);
+        assert.deepStrictEqual(db.findMarketStampsByIds.firstCall.args[0], ['2', '3', '9']);
+    });
+
+    it('reads nothing for an empty dump', async function(){
+        db.findMarketStampsByIds = sinon.stub().resolves([]);
+        assert.deepStrictEqual(await applier.findChangedMarkets([]), []);
+        assert.strictEqual(db.findMarketStampsByIds.called, false);
+    });
+
+    it('upserts the changed rows and reconciles market stats from the whole dump', async function(){
+        const statsEngine = require('../../../src/stats/engine.js');
+        const refresh = sinon.stub(statsEngine, 'refreshFromDump').resolves();
+        const changed = [marketRow(9, 0, 42, 1797857620, '1')];
+        const dump = [marketRow(2, 0, 17, 1797872417, '0.5'), changed[0]];
+
+        await applier.applyMarketsRefresh(SCHEMA_VERSION.indexer, changed, dump, 68202060);
+
+        const inserts = db.doQuery.getCalls().map(call => call.args[0]).filter(sql => /^INSERT/.test(sql));
+        assert.strictEqual(inserts.length, 1);
+        assert.ok(/^INSERT INTO `markets`/.test(inserts[0]) && inserts[0].includes('ON DUPLICATE KEY UPDATE'));
+        assert.strictEqual(refresh.calledOnce, true);
+        assert.deepStrictEqual(refresh.firstCall.args[1], { markets: dump });
+        assert.strictEqual(refresh.firstCall.args[2].asOfBlock, 68202060);
+        assert.strictEqual(db.commitTransaction.calledOnce, true);
+        assert.strictEqual(db.rollbackTransaction.called, false);
+    });
+
+    it('checks schema before opening a transaction', async function(){
+        await assert.rejects(() => applier.applyMarketsRefresh('wrong', [marketRow(9, 0, 42, 1, '1')], [], 1),
+            /Schema version mismatch/);
+        assert.strictEqual(db.beginTransaction.called, false);
+    });
+
+    it('rolls back a failed upsert so the next refresh can retry', async function(){
+        db.doQuery.rejects(new Error('markets write failed'));
+        await assert.rejects(
+            () => applier.applyMarketsRefresh(SCHEMA_VERSION.indexer, [marketRow(9, 0, 42, 1, '1')], [], 1),
+            /markets write failed/);
+        assert.strictEqual(db.rollbackTransaction.calledOnce, true);
+        assert.strictEqual(db.commitTransaction.called, false);
+    });
+}
+
 describe('ClientApplier', function(){
     registerHooks();
 
@@ -259,4 +320,5 @@ describe('ClientApplier', function(){
     });
     describe('applyPubkeyRefresh', registerPubkeyRefreshCases);
     describe('applyMerkleEpochsRefresh', registerMerkleEpochRefreshCases);
+    describe('applyMarketsRefresh', registerMarketsRefreshCases);
 });

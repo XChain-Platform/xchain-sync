@@ -26,7 +26,8 @@ const {
     archiveHeadPredicate,
     ARCHIVE_CHUNK_HEIGHT_COL
 } = require('../consensus/state_hash');
-const { archiveHeadPickPredicate, foldArchiveHeadFloor } = require('../consensus/archive_head_pick');
+const { archiveHeadPickPredicate, chunkedArchiveHeadPredicate,
+        foldArchiveHeadFloor } = require('../consensus/archive_head_pick');
 const tableReads      = require('./tables/table_reads.js');
 const tableStreaming  = require('./tables/table_streaming.js');
 const tableMutations  = require('./tables/table_mutations.js');
@@ -281,7 +282,7 @@ const windowReads = {
     },
 
     /**
-     * Archive-head anchor parents stamped invalid_archive by a completing chunk
+     * Chunked archive-head parents stamped invalid_archive by a completing chunk
      * that landed in this window. The height key is the shared chunk-height column
      * from stateHash.js, which a v2 continuation row actually populates.
      *
@@ -296,6 +297,7 @@ const windowReads = {
             throw new TypeError('findInvalidArchiveHeadRows requires a network');
         const floor = foldArchiveHeadFloor(network.trim().toLowerCase(), 'DOGE');
         const where = "WHERE " + archiveHeadPickPredicate('p') + " AND " +
+            chunkedArchiveHeadPredicate('p') + " AND " +
             archiveHeadPredicate('p') + " AND " + ARCHIVE_CHUNK_HEIGHT_COL + " BETWEEN ? AND ?";
         return await this.doQuery(
             "SELECT DISTINCT p.* FROM anchor_actions p " +

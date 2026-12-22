@@ -14,10 +14,12 @@ const assert = require('assert');
 const { collectAnchorInvalid } = require('../../../src/consensus/state_hash/archive_invalid_section.js');
 const { archiveHeadPredicate,
         ARCHIVE_HEAD_VERSIONS_SQL } = require('../../../src/consensus/state_hash/activation.js');
+const { chunkedArchiveHeadPredicate } = require('../../../src/consensus/archive_head_pick.js');
 
 describe('state hash archive-invalid selection on every network', function () {
     it('queries the widened archive-head class for every coin, network and sampled block', async function () {
-        const expectedPredicate = archiveHeadPredicate('p') + ' AND p.version ' + ARCHIVE_HEAD_VERSIONS_SQL;
+        const expectedPredicate = archiveHeadPredicate('p') + ' AND ' +
+            chunkedArchiveHeadPredicate('p') + ' AND p.version ' + ARCHIVE_HEAD_VERSIONS_SQL;
         const networks = ['mainnet', 'testnet', 'regtest'];
         const coins = ['BTC', 'LTC', 'DOGE'];
         const blocks = [7, 900000];
