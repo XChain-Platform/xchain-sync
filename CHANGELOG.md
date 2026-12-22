@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-22
+
+### Changed
+
+- Move the mainnet anchor row-root activation heights earlier so single-transaction anchors switch on sooner.
+
+## [1.0.9] - 2026-12-21
+
+### Added
+
+- Sync replicas support row-root anchors.
+
+### Changed
+
+- Set the anchor row-root activation heights for the 1.0.9 roll.
+
+### Fixed
+
+- Changed market rows apply during the at-tip refresh, so replicas keep markets current.
+
 ## [1.0.8] - 2026-12-20
 
 ### Fixed
