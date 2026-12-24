@@ -75,6 +75,10 @@ describe('M-17: state-commitment input reads fail closed outside a transaction',
         await assert.rejects(() => db.getStateRootsRow('BTC', 'regtest', 100), /transient/);
     });
 
+    it('getStateTreeRootByBlock throws rather than reporting a missing checkpoint root', async function () {
+        await assert.rejects(() => db.getStateTreeRootByBlock(100, 'BTC', 'regtest'), /transient/);
+    });
+
     it('getStatusId keeps the fail-soft default for its operational callers', async function () {
         assert.strictEqual(await db.getStatusId('completed'), null,
             'rollback / state-hash callers must not start throwing');

@@ -46,6 +46,7 @@ function signedCp(signer, o){
 }
 
 let rootsByHeight, syncState, getStub, signer;
+let rootReadFault;
 
 function makeSync(){
     const db = {
@@ -57,7 +58,11 @@ function makeSync(){
         getSyncState: sinon.stub().callsFake(async key => syncState.has(key) ? syncState.get(key) : null),
         setSyncState: sinon.stub().callsFake(async (key, value) => { syncState.set(key, value); }),
         deleteSyncState: sinon.stub().callsFake(async key => { syncState.delete(key); return true; }),
-        doQuery: sinon.stub().callsFake(async (sql, params) => {
+        doQuery: sinon.stub().callsFake(async (sql, params, conn, opts) => {
+            if(sql.includes('state_tree_roots') && rootReadFault) {
+                if(opts && opts.rethrow) throw rootReadFault;
+                return [];
+            }
             if(sql.includes('state_tree_roots')) return rootsByHeight[params[0]] ? [rootsByHeight[params[0]]] : [];
             return [];
         }),
@@ -98,7 +103,7 @@ function haltReason(sync){ return (sync.getHaltInfo() || {}).reason; }
 
 function registerHooks(){
     beforeEach(function(){
-        rootsByHeight = {}; syncState = new Map();
+        rootsByHeight = {}; syncState = new Map(); rootReadFault = null;
         signer = makeSigner();
         process.env[ENVKEY] = JSON.stringify([{ pubkey: signer.pubkeyHex, weight: '100', source: signer.pubkeyHex }]);
         getStub = sinon.stub(axios, 'get');
@@ -131,6 +136,14 @@ describe('ClientSync: rootless catch-up grace under a past-tip checkpoint @regre
         await cycle(sync, 1000, belowTip(990, 9));
         assert.strictEqual(sync.isHalted(), false);
         assert.strictEqual(syncState.get(MARK_KEY), '1000');
+    });
+
+    it('does not grant catch-up grace when the local-root read fails', async function(){
+        const sync = makeSync();
+        rootReadFault = new Error('state root read failed');
+        await cycle(sync, 1000, belowTip(990, 9));
+        assert.strictEqual(haltReason(sync), 'checkpoint-freshness-stale');
+        assert.strictEqual(syncState.has(MARK_KEY), false);
     });
 
     it('keeps the grace while the tip stays within one freshness bound of the mark', async function(){

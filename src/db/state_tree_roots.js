@@ -54,10 +54,12 @@ module.exports = {
      * @returns {Promise<object[]>} the driver's row array, at most one row
      */
     async getStateTreeRootByBlock(blockIndex, chain, network){
+        // Distinguish a missing local root from a failed read so checkpoint
+        // verification cannot treat an infrastructure fault as catch-up grace.
         return await this.doQuery(
             `SELECT state_root, block_merkle_root FROM state_tree_roots
              WHERE block_index=? AND chain=? AND network=? LIMIT 1`,
-            [blockIndex, chain, network]);
+            [blockIndex, chain, network], null, { rethrow: true });
     },
 
     /**
