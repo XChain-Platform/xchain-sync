@@ -44,6 +44,17 @@
  *       never from the sync wire, so they change no replicated payload. Both migrations are
  *       mode=auto and ship with the next fleet release. Decoder is unaffected and stays at 5.
  *
+ *  28 - (indexer only) ANCHOR v4 checkpoint sections now carry nullable
+ *       `supersedes_from` and `rules_digest` columns on the stream:action
+ *       `anchor_actions` table, added by the
+ *       2026-12-23-anchor-actions-supersession-marker migration. A v27 follower
+ *       has no columns for the signed marker pair and fails the row with an
+ *       unknown-column error until a schema refresh adds them from the source DDL.
+ *       The same frontier date carries 2026-12-23-coinpay-statuses-composite-idx,
+ *       which changes only non-unique secondary indexes and therefore changes
+ *       neither replicated columns nor payload shape. Both migrations are mode=auto
+ *       and ship with the next fleet release. Decoder is unaffected and stays at 5.
+ *
  * Index-only frontier record (no further version bump):
  *       2026-12-05-explorer-read-indexes adds only non-unique secondary indexes to
  *       the replicated `blocks`, `contracts` and `contract_executions` tables, so it
@@ -78,6 +89,6 @@
 
 const MIGRATION_FRONTIER = require('./migration_frontier');
 
-const SCHEMA_VERSION = { indexer: 27, decoder: 5 };
+const SCHEMA_VERSION = { indexer: 28, decoder: 5 };
 
 module.exports = { SCHEMA_VERSION, MIGRATION_FRONTIER };

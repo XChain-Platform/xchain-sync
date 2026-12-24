@@ -16,7 +16,7 @@
 
 module.exports = {
     indexer: {
-        through: '2026-12-19',
+        through: '2026-12-23',
         before: [
             '2026-05-30-balances-composite-index.sql',
             '2026-06-03-unique-full-column-index-addresses.sql',
@@ -103,19 +103,25 @@ module.exports = {
             '2026-12-05-stats-read-model-tables.sql',
             '2026-12-06-anchor-actions-body-sha256.sql',
             '2026-12-06-balances-numeric-amount-index.sql',
-            '2026-12-06-validator-detail-token-send-indexes.sql'
-        ],
-        accounted: [
+            '2026-12-06-validator-detail-token-send-indexes.sql',
             '2026-12-19-anchor-actions-row-root.sql',
             '2026-12-19-anchor-root-row-mirror.sql'
         ],
+        accounted: [
+            '2026-12-23-anchor-actions-supersession-marker.sql',
+            '2026-12-23-coinpay-statuses-composite-idx.sql'
+        ],
         hashes: {
+            '2026-12-23-anchor-actions-supersession-marker.sql':
+                '24476ee1daa4f37f15ba34a574155c6bd913e4ae3608bc79d3eb7289b1f65665',
+            '2026-12-23-coinpay-statuses-composite-idx.sql':
+                '23a640812de09064424e38975f1dbad347580df027a0bbb86af4bc43621a9d64'
+        },
+        historicalHashes: {
             '2026-12-19-anchor-actions-row-root.sql':
                 '4ba47365dd94fd97c4f47da8f1098af102d7a4f577243acd07ab835d5fde9a03',
             '2026-12-19-anchor-root-row-mirror.sql':
-                '347d0975710a0c3ec340b57ae2278bf420edc5fbdd81297d25be50e0de0af415'
-        },
-        historicalHashes: {
+                '347d0975710a0c3ec340b57ae2278bf420edc5fbdd81297d25be50e0de0af415',
             '2026-12-06-anchor-actions-body-sha256.sql':
                 'ac0d90f2ebd7c04da850eac999860018a41dfb4e5c9bdf67f77aeede31b5294f',
             '2026-12-06-balances-numeric-amount-index.sql':

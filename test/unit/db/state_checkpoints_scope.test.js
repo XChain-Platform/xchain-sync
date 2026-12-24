@@ -29,6 +29,7 @@ const KEY = 'unit-test-key';
 const LTC_ROW = {
     chain: 'LTC', network: 'testnet', block_index: 4950000, block_hash: 'aa', ledger_hash: 'bb',
     actions_hash: 'cc', contract_hash: 'dd', checkpoint_seq: 77, snapshot_block: 150000,
+    supersedes_from: 4949000, rules_digest: 'ab'.repeat(32),
     state_root: null, state_root_version: null, block_merkle_root: null, block_merkle_version: null,
     validator_signatures: '[]'
 };
@@ -68,6 +69,7 @@ describe('state_checkpoints reads are scoped to one chain and network: the SQL e
         let db = fakeDb([]);
         await db.getLatestCheckpoint('LTC', 'testnet');
         let [sql, params] = db.doQuery.firstCall.args;
+        assert.ok(/snapshot_block, supersedes_from, rules_digest, state_root/.test(sql), sql);
         assert.ok(/WHERE chain=\? AND network=\? ORDER BY block_index DESC, checkpoint_seq DESC LIMIT 1$/.test(sql), sql);
         assert.deepStrictEqual(params, ['LTC', 'testnet']);
     });
@@ -102,6 +104,8 @@ function registerLatestRouteCases(state){
         assert.deepStrictEqual(state.db.doQuery.firstCall.args[1], ['LTC', 'testnet']);
         assert.strictEqual(body.chain, 'LTC');
         assert.strictEqual(body.block_index, 4950000);
+        assert.strictEqual(body.supersedes_from, 4949000);
+        assert.strictEqual(body.rules_digest, 'ab'.repeat(32));
     });
 
     it('/latest returns not found when the local checkpoint table is absent', async function(){
