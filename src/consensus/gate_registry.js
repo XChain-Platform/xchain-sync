@@ -76,13 +76,7 @@ registry.addGate('launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION', 'height
 });
 registry.addGate('launch_validator_set.LAUNCH_VALIDATOR_SET_LIFT_HEIGHT', 'height', {
     mainnet: core.UNARMED,
-    'BTC:mainnet': 982500,
-    'LTC:mainnet': 3239840,
-    'DOGE:mainnet': 6522580,
     testnet: 0,
-    'BTC:testnet': 0,
-    'LTC:testnet': 0,
-    'DOGE:testnet': 0,
     regtest: 0,
 });
 registry.addGate('launch_validator_set.MAINNET_LAUNCH_VALIDATOR_PUBKEYS', 'constant', [

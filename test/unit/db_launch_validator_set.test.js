@@ -121,6 +121,28 @@ describe('mainnet launch validator set weights @regression @tier1', function(){
         }
     });
 
+    it('keeps the five launch keys and refuses a sixth staked validator at every mainnet boundary', async function(){
+        const lift = launchSet.LAUNCH_VALIDATOR_SET_LIFT_HEIGHT;
+        assert.strictEqual(lift.mainnet, gateCore.UNARMED,
+            'the launch restriction must have no lift height');
+        assert.deepStrictEqual(Object.keys(lift).sort(), ['mainnet', 'regtest', 'testnet']);
+
+        const expected = launchSet.launchValidatorPubkeys().slice().sort();
+        const heights = [982499, 982499 + 1, 1100000, gateCore.UNARMED - 1];
+        for(const height of heights){
+            const sets = await weightSets(makeDb('mainnet'), height);
+            assert.strictEqual(launchSet.isLaunchValidator({ NETWORK: 'mainnet' }, height, OUTSIDER), false);
+            for(const pubkey of expected)
+                assert.strictEqual(launchSet.isLaunchValidator({ NETWORK: 'mainnet' }, height, pubkey), true);
+            for(const rows of Object.values(sets)){
+                assert.strictEqual(rows.length, 5);
+                assert.deepStrictEqual(rows.map(row => row.pubkey).sort(), expected);
+                assert.strictEqual(rows.some(row => row.pubkey === OUTSIDER), false);
+                assert.deepStrictEqual(rows.map(row => row.weight), ['1000', '1000', '1000', '1000', '1000']);
+            }
+        }
+    });
+
     it('leaves testnet weights open', async function(){
         const sets = await weightSets(makeDb('testnet'), GENESIS);
         for(const rows of Object.values(sets)){

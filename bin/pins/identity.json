@@ -1,5 +1,5 @@
 {
-  "armed_map_fingerprint": "b10d9b765c25c8a8116f3ed3c087adbdc640ef274c9711ce60e0245bfb259dbc",
+  "armed_map_fingerprint": "e636d74b899ae1ebd1f9f1f93a1c4f9f7ed65a2cd66d5f3f17e309a87b430e4e",
   "armed_map_fingerprint_version": 2,
   "armedMapRows": {
     "archive_rollback_author_scope_activation.ARCHIVE_AUTHOR_SCOPE_JOIN_SQL": "c8b6c1753f86fb65689fbc5d72f001e9467d5553a91895a21c9cf48d643e8895",
@@ -15,7 +15,7 @@
     "equivocation_header.EQUIV_HEADER_ACTIVATION": "b64d8f1cbe12e895958c6fb75ae01b793a75112ed7789d8d483ce2affd49ea35",
     "issue_no_tx_replay_activation.ISSUE_NO_TX_REPLAY_ACTIVATION": "b67a9df13f6ce029ca4cfbc76480e2f4b5fdcb25278f74f5b6815e6fe4dcb460",
     "launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION": "bb2656b3a07c639f1d6d81e62c3612aad92f42f313d258512fc5aa9f7e71bc6c",
-    "launch_validator_set.LAUNCH_VALIDATOR_SET_LIFT_HEIGHT": "bd97b4c71fa494080d8c0b243ee7d062f290f2279e15d8ef7cf98e3d2489fca8",
+    "launch_validator_set.LAUNCH_VALIDATOR_SET_LIFT_HEIGHT": "9e68f87fd96a78bf97c208af39f422f8e88003d120371872b699b339b7f2915a",
     "launch_validator_set.MAINNET_LAUNCH_VALIDATOR_PUBKEYS": "9b2f09b7323fa27d86d5d90fb37767649dec1e50afb247c2caf47f2167b6337c",
     "snapshot_reorg_buffer.CANONICAL_REORG_BUFFER": "e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683",
     "snapshot_reorg_buffer.SNAPSHOT_BURIAL_ACTIVATION": "3854d764b1962fb814248b9e46530d3128e066277ab25d406f43ba265128b9f9",
