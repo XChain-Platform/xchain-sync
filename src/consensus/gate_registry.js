@@ -60,13 +60,13 @@ registry.addGate('consensus-constants.GAS_TICK', 'constant', 'XCHAIN');
 registry.addGate('consensus-constants.VALIDATOR_QUERY_LIMIT', 'constant', coins.getCoinConfig('BTC', 'mainnet').VALIDATOR_QUERY_LIMIT);
 registry.addGate('issue_no_tx_replay_activation.ISSUE_NO_TX_REPLAY_ACTIVATION', 'height', {
     mainnet: core.UNARMED,
-    'BTC:mainnet': core.UNARMED,
-    'LTC:mainnet': core.UNARMED,
-    'DOGE:mainnet': core.UNARMED,
+    'BTC:mainnet': 982200,
+    'LTC:mainnet': 3238700,
+    'DOGE:mainnet': 6519700,
     testnet: core.UNARMED,
-    'BTC:testnet': core.UNARMED,
-    'LTC:testnet': core.UNARMED,
-    'DOGE:testnet': core.UNARMED,
+    'BTC:testnet': 168720,
+    'LTC:testnet': 5175540,
+    'DOGE:testnet': 68215100,
     regtest: 0,
 });
 registry.addGate('launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION', 'height', {
@@ -76,7 +76,13 @@ registry.addGate('launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION', 'height
 });
 registry.addGate('launch_validator_set.LAUNCH_VALIDATOR_SET_LIFT_HEIGHT', 'height', {
     mainnet: core.UNARMED,
+    'BTC:mainnet': 982500,
+    'LTC:mainnet': 3239840,
+    'DOGE:mainnet': 6522580,
     testnet: 0,
+    'BTC:testnet': 0,
+    'LTC:testnet': 0,
+    'DOGE:testnet': 0,
     regtest: 0,
 });
 registry.addGate('launch_validator_set.MAINNET_LAUNCH_VALIDATOR_PUBKEYS', 'constant', [

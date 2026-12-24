@@ -76,17 +76,33 @@ describe('token refold affected-tick parity', function(){
 });
 
 describe('token refold affected-tick parity', function(){
-    it('admits no-transaction ISSUE actions only above the replay gate', async function(){
-        const db = collectorDb({});
-        await tokenRefold.collectRefoldTickIds(db, 500, ['issues'],
-            { network: 'mainnet', coin: 'BTC', blockIndex: 100 });
-        await tokenRefold.collectRefoldTickIds(db, 500, ['issues'],
-            { network: 'regtest', coin: 'BTC', blockIndex: 100 });
-        const [legacy, active] = db.doQuery.getCalls().map(call => call.args[0]);
-        assert.match(legacy, /INNER JOIN transactions t1/);
-        assert.match(legacy, /a2\.id=t1\.source_id/);
-        assert.match(active, /LEFT JOIN transactions t1/);
-        assert.match(active, /a2\.id=a1\.source_id/);
+    it('admits no-transaction ISSUE actions at the replay boundary on mainnet and testnet', async function(){
+        const boundaries = [
+            { network: 'mainnet', coin: 'BTC', height: 982200 },
+            { network: 'testnet', coin: 'LTC', height: 5175540 },
+        ];
+        for(const boundary of boundaries){
+            const sql = [];
+            for(const blockIndex of [boundary.height - 1, boundary.height]){
+                const context = { network: boundary.network, coin: boundary.coin, blockIndex };
+                const collectDb = collectorDb({});
+                await tokenRefold.collectRefoldTickIds(collectDb, 500, ['issues'], context);
+                const foldDb = collectorDb({}, [issue(100, { decimals: '8' })]);
+                await tokenRefold.refoldTokenRows(foldDb, [10], context);
+                sql.push(collectDb.doQuery.firstCall.args[0],
+                    foldDb.doQuery.getCalls().find(call => /FROM issues i /.test(call.args[0])).args[0]);
+            }
+            const [legacyCollect, legacyFold, activeCollect, activeFold] = sql;
+            for(const legacy of [legacyCollect, legacyFold]){
+                assert.match(legacy, /INNER JOIN transactions t1/);
+            }
+            assert.match(legacyCollect, /a2\.id=t1\.source_id/);
+            assert.match(legacyFold, /a2\.id=a1\.source_id/);
+            for(const active of [activeCollect, activeFold]){
+                assert.match(active, /LEFT JOIN transactions t1/);
+                assert.match(active, /a2\.id=a1\.source_id/);
+            }
+        }
     });
 
     it('refolds a tick touched only by an orphaned mint', async function(){
