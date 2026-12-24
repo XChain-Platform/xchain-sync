@@ -34,7 +34,7 @@ const { collectRedrivenValidatorRewards } = require('./recovery_rewards');
 const { collectDerivedAnchorRewards } = require('./derived_rewards');
 const { validatorRewardKey } = require('./reward_identity');
 const { SnapshotStreamWriter } = require('./snapshot_builder/stream_writer');
-const { collectUnrecordedSyncMetaRows, syncMetaKey } = require('./snapshot_builder/sync_meta_tail');
+const { planSyncMetaRows, syncMetaKey } = require('./snapshot_builder/sync_meta_tail');
 const {
     OPERATOR_LOCAL_TABLES,
     SOURCE_UNSTREAMED_TABLES,
@@ -151,9 +151,8 @@ class SnapshotBuilder {
         if(Array.isArray(selection)){
             let rows = selection;
             if(dbType === 'indexer' && table === 'sync_meta'){
-                const extras = await collectUnrecordedSyncMetaRows(db, sinceBlock, lastBlock, conn);
-                const seen = new Set(rows.map(syncMetaKey));
-                for(const row of extras) if(!seen.has(syncMetaKey(row))) rows.push(row);
+                const plan = await planSyncMetaRows(db, sinceBlock, lastBlock, conn);
+                rows = rows.filter(plan.keepRow).concat(plan.extras);
             }
             if(dbType === 'indexer' && (table === 'credits' || table === 'escrows'))
                 rows = await this.mergeMaturedCooldownRows(db, table, rows, sinceBlock, lastBlock, conn);
@@ -171,7 +170,7 @@ class SnapshotBuilder {
             selection.dedupeKey = validatorRewardKey;
         }
         if(dbType === 'indexer' && table === 'sync_meta'){
-            selection.extras = await collectUnrecordedSyncMetaRows(db, sinceBlock, lastBlock, conn);
+            Object.assign(selection, await planSyncMetaRows(db, sinceBlock, lastBlock, conn));
             selection.dedupeKey = syncMetaKey;
         }
         return selection;

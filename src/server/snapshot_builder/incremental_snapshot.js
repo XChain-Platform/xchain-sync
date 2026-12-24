@@ -248,6 +248,7 @@ module.exports = {
         try {
             try {
                 for await (const row of source){
+                    if(selection.keepRow && !selection.keepRow(row)) continue;
                     if(pendingExtraKeys) pendingExtraKeys.delete(dedupeKey(row));
                     await writeRow(row);
                 }

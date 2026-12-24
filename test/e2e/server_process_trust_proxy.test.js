@@ -19,6 +19,7 @@ let server;
 const sourceDb = {
     dbType: 'indexer',
     getLastBlock: async () => null,
+    getSyncMetaTip: async () => [{ tip: null }],
     getReplicaStatus: async () => ({ isReplica: false })
 };
 
