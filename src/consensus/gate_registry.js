@@ -33,6 +33,7 @@ require('./gate_registry/shared_rows_2.js');
 require('./gate_registry/shared_rows_3.js');
 require('./gate_registry/shared_rows_4.js');
 require('./gate_registry/shared_rows_5.js');
+require('./gate_registry/shared_rows_6.js');
 
 const { registry } = core;
 registerRows(registry, process.env);

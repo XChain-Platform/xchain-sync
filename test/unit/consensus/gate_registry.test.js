@@ -15,7 +15,8 @@ const path   = require('path');
 const ROOT = path.join(__dirname, '../../..');
 const REGISTRY_PATH = path.join(ROOT, 'src/consensus/gate_registry.js');
 const PARTS_DIR = path.join(ROOT, 'src/consensus/gate_registry');
-const PARTS = ['shared_rows_1.js', 'shared_rows_2.js', 'shared_rows_3.js', 'shared_rows_4.js', 'shared_rows_5.js'];
+const PARTS = ['shared_rows_1.js', 'shared_rows_2.js', 'shared_rows_3.js',
+    'shared_rows_4.js', 'shared_rows_5.js', 'shared_rows_6.js'];
 const registry = require(REGISTRY_PATH);
 const manifest = require(path.join(ROOT, 'src/consensus/armed_map/manifest.js'));
 

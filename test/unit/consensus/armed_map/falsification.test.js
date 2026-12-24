@@ -33,14 +33,15 @@ const runnerRequire = createRequire(__filename);
 const NODE_MODULES = path.dirname(path.dirname(runnerRequire.resolve('mocha/package.json')));
 const VENUE_ENV = { XC_ROLLCALL_REGTEST_ACTIVATION: 'armed', XC_ROLLCALL_GATES_REGTEST_ACTIVATION: 'armed' };
 const SHARED_ROW_FILES = ['shared_rows.js', 'shared_rows_1.js', 'shared_rows_2.js',
-    'shared_rows_3.js', 'shared_rows_4.js', 'shared_rows_5.js'];
+    'shared_rows_3.js', 'shared_rows_4.js', 'shared_rows_5.js', 'shared_rows_6.js'];
 const INDEXER_CANONICAL_BLOBS = {
     'shared_rows.js':   '68049ca46793eef7c62b53a6297e80f2ea410300',
     'shared_rows_1.js': '74f9b3d2fe630209f61a202a185076c8b9bbee31',
     'shared_rows_2.js': 'a122154e5c35f5d0c93a66d0d4fbad4105ffb96a',
     'shared_rows_3.js': '5b175c89a5663d0cba3eea7277efdb3bd5e29455',
     'shared_rows_4.js': 'd93c0a052a855ee5f94218722001767f8e22dbd7',
-    'shared_rows_5.js': '0b82ce6cea68b587e6e5a9f64ef8593cad4e40ec',
+    'shared_rows_5.js': 'ad101fc1ff6a2ce00b43686dc40a116f2ad16821',
+    'shared_rows_6.js': '0dab44050b65eec4cbebec7b988dc358c6230b35',
 };
 const INDEXER_CANONICAL_SHA256 = {
     'shared_rows.js':   'f76b237d538fe519e51c83501c5568ca113e715a709c33dea641998b4a1d1845',
@@ -48,7 +49,8 @@ const INDEXER_CANONICAL_SHA256 = {
     'shared_rows_2.js': 'f9a773b6b9b343b9774bc13bd9a4d62c08235a9bec1e1511bb423ef4aa6a54c4',
     'shared_rows_3.js': '383eb2c9428da240376f2c2045f327fa606f64754a70bab3d5d759ba5e6b3c84',
     'shared_rows_4.js': '08ac0daf9b23d58149f066f4e1ee7817ab3a4237f44a2ced6c42e1d30a359356',
-    'shared_rows_5.js': '29280dca29a33b61b7909ebf9682b35c0ec6935b95250de7f6faae74ce273180',
+    'shared_rows_5.js': '44da78ffde884081eaa3ab5b7a388d66ef537c988210b31ff46e7158cad4bb35',
+    'shared_rows_6.js': '7527dd0dd38ba390144f3cfc9880d5d3ece2058c498e942e3228ab863bb1ff01',
 };
 
 const READ_V2 = 'const r = require(process.argv[1]).computeArmedMapFingerprint();' +
@@ -244,7 +246,7 @@ describe('armed map v2: falsification on temp trees', function () {
 });
 
 describe('armed map v2: falsification on temp trees', function () {
-    it('pins all six shared row files to the indexer canonical byte digests', function () {
+    it('pins all seven shared row files to the indexer canonical byte digests', function () {
         for (const file of SHARED_ROW_FILES) {
             const copy = fs.readFileSync(path.join(ROOT, 'src/consensus/gate_registry', file));
             assert.strictEqual(sha256(copy), INDEXER_CANONICAL_SHA256[file], file);
@@ -254,7 +256,7 @@ describe('armed map v2: falsification on temp trees', function () {
         }
     });
 
-    it('keeps all six shared row files byte-identical to the indexer canonical blobs', function () {
+    it('keeps all seven shared row files byte-identical to the indexer canonical blobs', function () {
         assert.ok(fs.existsSync(indexerRoot()), 'xchain-indexer checkout is required');
         for (const file of SHARED_ROW_FILES) {
             const canonical = readIndexerCanonical(file);

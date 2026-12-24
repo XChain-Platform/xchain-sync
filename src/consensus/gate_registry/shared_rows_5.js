@@ -12,7 +12,7 @@
  *
  **********************************************************************
  *
- * The SHARED block, part 5 of 5: token_policy_activation to
+ * The SHARED block, part 5 of 6: token_policy_activation to
  * xchain_bridge_activation, then anchor_fold_activation,
  * archive_rollcall_presence_activation and archive_section_verdict_activation
  *
@@ -396,12 +396,4 @@ addGate('attest_chain_response_activation.ATTEST_CHAIN_RESPONSE_ACTIVATION', 'he
 addGate('wallet_cpfp_descriptor_parity.CPFP_DESCRIPTOR_PARITY_ACTIVATION', 'height', { mainnet: UNARMED, testnet: UNARMED, regtest: 0 });
 addGate('wallet_chunk_reveal_policy.CHUNK_REVEAL_POLICY_ACTIVATION', 'height', { mainnet: UNARMED, testnet: UNARMED, regtest: 0 });
 addGate('wallet_atomic_fee_rate_policy.ATOMIC_FEE_RATE_POLICY_ACTIVATION', 'height', { mainnet: UNARMED, testnet: UNARMED, regtest: 0 });
-// Publish quorum-signed checkpoint supersession fields in an on-chain bundle section.
-addGate('anchor_supersession_marker_activation.ANCHOR_SUPERSESSION_MARKER_ACTIVATION', 'height', {
-    mainnet: UNARMED, testnet: UNARMED, regtest: 0,
-});
-// Give the elected leader a stable daily due block before backup ranks unlock.
-addGate('anchor_stable_due_activation.ANCHOR_STABLE_DUE_ACTIVATION', 'height', {
-    mainnet: UNARMED, testnet: UNARMED, regtest: 0,
-});
 // SHARED-GATES END
