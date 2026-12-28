@@ -34,8 +34,8 @@ function ensureIndexList(){
     const body  = src.slice(open, close);
     const rows  = [];
     for(const m of body.matchAll(
-        /table:\s*'(\w+)'\s*,\s*indexName:\s*'(\w+)'\s*,\s*columns:\s*'\(([^)]*)\)'/g))
-        rows.push({ table: m[1], indexName: m[2], columns: m[3] });
+        /table:\s*'(\w+)'\s*,\s*indexName:\s*'(\w+)'\s*,\s*columns:\s*'([^']*)'/g))
+        rows.push({ table: m[1], indexName: m[2], columns: m[3].slice(1, -1) });
     return rows;
 }
 
@@ -123,5 +123,23 @@ describe('replica secondary-index ensure list: credits and debits', function(){
             'debits.debits_address_tick_amount (address_id, tick_id, amount)',
         ])
             assert.ok(rows.includes(want), want + ' is missing from the ensure list; a busy address scans the whole ledger table');
+    });
+});
+
+describe('replica secondary-index ensure list: December 26 release', function(){
+
+    it('heals every new read index onto an aged follower', function(){
+        const rows = ensureIndexList().map(r => r.table + '.' + r.indexName + ' (' + r.columns + ')');
+        for(const want of [
+            'credits.credits_address_action_tick (address_id, action_index, tick_id)',
+            'debits.debits_address_action_tick (address_id, action_index, tick_id)',
+            'index_tickers.tick_lower (tick_lower(250), id)',
+            'list_items.action_item (action_index, item_id)',
+            'orders.match_book (get_coin_id, get_tick_id, give_coin_id, give_tick_id, match_price_key DESC, action_index ASC)',
+            'order_statuses.latest_order (order_action_index, action_index, status_id)',
+            'swaps.match_book (get_coin_id, get_tick_id, give_coin_id, give_tick_id, action_index)',
+            'swap_statuses.latest_swap (swap_action_index, action_index, status_id)',
+        ])
+            assert.ok(rows.includes(want), want + ' is missing from the aged-replica heal list');
     });
 });

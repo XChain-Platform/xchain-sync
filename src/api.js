@@ -910,6 +910,8 @@ function createApp(syncService, cfg, app = express()){
             actions_hash: r.actions_hash, contract_hash: r.contract_hash,
             checkpoint_seq: Number(r.checkpoint_seq),
             snapshot_block: Number(r.snapshot_block),
+            supersedes_from: r.supersedes_from == null ? null : Number(r.supersedes_from),
+            rules_digest: r.rules_digest,
             state_root: r.state_root,
             state_root_version: r.state_root_version == null ? null : Number(r.state_root_version),
             block_merkle_root: r.block_merkle_root,

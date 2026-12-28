@@ -55,20 +55,11 @@ describe('06 Incremental Catch-Up', function () {
         const baseBlocks = 50; // Bootstrap to this point first
         const totalBlocks = baseBlocks + gapSize;
 
-        // Seed all blocks into source
-        await gen.seedBlockRange(1, totalBlocks);
-
-        server = createServer(sourceDb, SERVER_PORT);
-        await server.start();
-
-        // client.bootstrap() snapshots whatever is currently in source, so source is
-        // reset and reseeded to baseBlocks-only before bootstrapping, which keeps the
-        // client pinned to the pre-gap height; the gap blocks are seeded back in below.
-        // Bootstrap client to baseBlocks only
-        // First, temporarily reduce source to baseBlocks by remembering total
-        // We bootstrap from snapshot which will include all blocks, so instead:
-        // Seed base blocks, bootstrap, then seed remaining
-        await resetAll();
+        // client.bootstrap() snapshots whatever is currently in source, so source holds
+        // baseBlocks only while the client bootstraps, which keeps the client pinned to
+        // the pre-gap height. The gap blocks are seeded below, after the bootstrap, and
+        // the restarted server serves them, so the measured catch-up covers the gap only
+        // and no block is ever seeded twice.
         await gen.seedBlockRange(1, baseBlocks);
 
         server = createServer(sourceDb, SERVER_PORT);

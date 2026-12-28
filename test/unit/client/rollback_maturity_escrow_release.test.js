@@ -96,9 +96,9 @@ describe('ClientRollback cooldown-maturity escrow-release reversal', function(){
 
         await rollback.rollback(100);
 
-        const deletes = maturityReleaseDeletes(db);
+        const deletes = ['unstakes', 'contract_unstakes'].flatMap(table =>
+            maturityReleaseDeletes(db).filter(c => c.args[0].includes('JOIN ' + table + ' ')));
         assert.strictEqual(deletes.length, 2, 'expected capability and contract escrow-release deletes');
-
         assert.match(deletes[0].args[0], /JOIN unstakes u ON u\.action_index = e\.action_index AND u\.source_id = e\.address_id/);
         assert.match(deletes[0].args[0], /JOIN index_tickers g ON g\.id = e\.tick_id AND g\.tick = \?/);
         assert.match(deletes[0].args[0], /WHERE u\.status_id = \? AND u\.cooldown_end_block >= \? AND u\.block_index < \?/);
@@ -186,6 +186,76 @@ describe('ClientRollback cooldown-maturity escrow-release transaction handling',
         const rollback = new ClientRollback(db, new Utility(), undefined, 'regtest');
 
         await assert.rejects(() => rollback.rollback(100), /deadlock deleting escrow release/);
+        assert.strictEqual(db.commitTransaction.called, false);
+        assert.strictEqual(db.rollbackTransaction.calledOnce, true);
+    });
+});
+
+function gapOn(pattern, errno){
+    const db = createMockDb();
+    const answer = sql => (/^SELECT t\.id AS tick_id FROM index_tickers/.test(sql) ? [{ tick_id: 9 }]
+        : /^SELECT DISTINCT tick_id FROM contract_unstakes/.test(sql) ? [{ tick_id: 4 }] : []);
+    db.doQuery.callsFake(async sql => {
+        if(pattern.test(sql)) throw Object.assign(new Error('schema gap'), { errno });
+        return answer(sql);
+    });
+    return db;
+}
+
+function savepointCalls(db){
+    return db.doQuery.getCalls().map(c => c.args[0]).filter(sql => /SAVEPOINT cooldown_maturity_/.test(sql));
+}
+
+async function rollBack(db){
+    const refold = sinon.spy(require('../../../src/db/token_refold'), 'refoldTokenRows');
+    await new ClientRollback(db, new Utility(), undefined, 'regtest').rollback(100);
+    assert.strictEqual(db.commitTransaction.calledOnce, true);
+    assert.strictEqual(db.rollbackTransaction.called, false);
+    return { ticks: refold.firstCall.args[1], resets: maturityStatusResets(db).map(c => c.args[0].split(' ')[1]) };
+}
+
+describe('ClientRollback cooldown-maturity schema gaps @regression', function(){
+    afterEach(function(){ sinon.restore(); });
+
+    it('still reverses capability maturities when the contract table is missing', async function(){
+        const db = gapOn(/^SELECT DISTINCT tick_id FROM contract_unstakes/, 1146);
+
+        assert.deepStrictEqual(await rollBack(db), { ticks: [9], resets: ['unstakes'] });
+        assert.strictEqual(maturityRefundDeletes(db).length, 1);
+        assert.match(maturityRefundDeletes(db)[0].args[0], /JOIN unstakes u/);
+        assert.deepStrictEqual(savepointCalls(db), [
+            'SAVEPOINT cooldown_maturity_contract',
+            'ROLLBACK TO SAVEPOINT cooldown_maturity_contract',
+            'RELEASE SAVEPOINT cooldown_maturity_contract',
+            'SAVEPOINT cooldown_maturity_capability',
+            'RELEASE SAVEPOINT cooldown_maturity_capability'
+        ]);
+    });
+
+    it('undoes only the path whose statement hits a missing column', async function(){
+        const capability = gapOn(/^DELETE e FROM escrows AS e JOIN unstakes/, 1054);
+        assert.deepStrictEqual(await rollBack(capability), { ticks: [4], resets: ['contract_unstakes'] });
+        assert.deepStrictEqual(savepointCalls(capability).filter(sql => /^ROLLBACK/.test(sql)),
+            ['ROLLBACK TO SAVEPOINT cooldown_maturity_capability']);
+        sinon.restore();
+
+        const contract = gapOn(/^UPDATE contract_unstakes/, 1054);
+        const outcome = await rollBack(contract);
+        assert.deepStrictEqual(outcome.ticks, [9]);
+        assert.deepStrictEqual(savepointCalls(contract).filter(sql => /^ROLLBACK/.test(sql)),
+            ['ROLLBACK TO SAVEPOINT cooldown_maturity_contract']);
+    });
+
+    it('completes both paths when the replica has no escrows table', async function(){
+        const db = gapOn(/^DELETE e FROM escrows AS e/, 1146);
+        assert.deepStrictEqual(await rollBack(db), { ticks: [4, 9], resets: ['contract_unstakes', 'unstakes'] });
+        assert.strictEqual(savepointCalls(db).some(sql => /^ROLLBACK/.test(sql)), false);
+    });
+
+    it('aborts the whole rollback when a path cannot be undone', async function(){
+        const db = gapOn(/^SELECT DISTINCT tick_id FROM contract_unstakes|^ROLLBACK TO SAVEPOINT/, 1146);
+        const rollback = new ClientRollback(db, new Utility(), undefined, 'regtest');
+        await assert.rejects(() => rollback.rollback(100), /schema gap/);
         assert.strictEqual(db.commitTransaction.called, false);
         assert.strictEqual(db.rollbackTransaction.calledOnce, true);
     });

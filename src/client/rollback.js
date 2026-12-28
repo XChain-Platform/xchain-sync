@@ -196,71 +196,103 @@ function initializeDecoderTxScopedTables(){
 // replica and its source cross the switch on the same block.
 const MATURITY_ESCROW_REVERSAL_KEY = 'cooldown_maturity_escrow_reversal_activation.COOLDOWN_MATURITY_ESCROW_REVERSAL_ACTIVATION';
 
-async function deleteCapabilityMaturityLedgerRows(db, gasTick, completedStatusId, blockIndex, deleteReleases){
-    let params = [gasTick, completedStatusId, blockIndex, blockIndex];
+// Only errno 1146 is skipped: a replica with no escrows table never stored a release, so there is
+// none to delete, and the refund delete before this one already resolved every other table named.
+// A missing column (1054) must propagate, because the releases exist and a reset unstake would
+// write a second one for the same bond.
+async function deleteMaturityReleases(db, sql, params){
+    try {
+        await db.doQuery(sql, params);
+    } catch(e){
+        if(e.errno !== 1146) throw e;
+        logger.warn('ClientRollback: no escrows table, so no cooldown maturity release to delete');
+    }
+}
+
+async function reverseCapabilityMaturities(db, gasTick, statusIds, blockIndex, deleteReleases){
+    const rows = await db.doQuery(
+        "SELECT t.id AS tick_id FROM index_tickers t WHERE t.tick = ? AND EXISTS (" +
+        "SELECT 1 FROM unstakes u WHERE u.status_id = ? AND u.cooldown_end_block >= ? AND u.block_index < ?)",
+        [gasTick, statusIds.completed, blockIndex, blockIndex], null, { rethrow: true });
+    const params = [gasTick, statusIds.completed, blockIndex, blockIndex];
     await db.doQuery(
         "DELETE c FROM credits c " +
         "JOIN unstakes u ON u.action_index = c.action_index AND u.source_id = c.address_id " +
         "JOIN index_tickers g ON g.id = c.tick_id AND g.tick = ? " +
         "WHERE u.status_id = ? AND u.cooldown_end_block >= ? AND u.block_index < ?",
         params);
-    if(!deleteReleases) return;
-    await db.doQuery(
+    if(deleteReleases) await deleteMaturityReleases(db,
         "DELETE e FROM escrows AS e " +
         "JOIN unstakes u ON u.action_index = e.action_index AND u.source_id = e.address_id " +
         "JOIN index_tickers g ON g.id = e.tick_id AND g.tick = ? " +
         "WHERE u.status_id = ? AND u.cooldown_end_block >= ? AND u.block_index < ? AND CAST(e.amount AS DECIMAL(60,18)) < 0",
         params);
+    await db.doQuery(
+        "UPDATE unstakes SET status_id = ? WHERE status_id = ? AND cooldown_end_block >= ? AND block_index < ?",
+        [statusIds.valid, statusIds.completed, blockIndex, blockIndex]);
+    return (rows || []).map(row => row.tick_id);
 }
 
-async function deleteContractMaturityLedgerRows(db, completedStatusId, blockIndex, deleteReleases){
-    let params = [completedStatusId, blockIndex, blockIndex];
+async function reverseContractMaturities(db, statusIds, blockIndex, deleteReleases){
+    const rows = await db.doQuery(
+        "SELECT DISTINCT tick_id FROM contract_unstakes " +
+        "WHERE status_id = ? AND cooldown_end_block >= ? AND block_index < ?",
+        [statusIds.completed, blockIndex, blockIndex], null, { rethrow: true });
+    const params = [statusIds.completed, blockIndex, blockIndex];
     await db.doQuery(
         "DELETE c FROM credits c " +
         "JOIN contract_unstakes cu ON cu.action_index = c.action_index AND cu.source_id = c.address_id AND cu.tick_id = c.tick_id " +
         "WHERE cu.status_id = ? AND cu.cooldown_end_block >= ? AND cu.block_index < ?",
         params);
-    if(!deleteReleases) return;
-    await db.doQuery(
+    if(deleteReleases) await deleteMaturityReleases(db,
         "DELETE e FROM escrows AS e " +
         "JOIN contract_unstakes cu ON cu.action_index = e.action_index AND cu.source_id = e.address_id AND cu.tick_id = e.tick_id " +
         "WHERE cu.status_id = ? AND cu.cooldown_end_block >= ? AND cu.block_index < ? AND CAST(e.amount AS DECIMAL(60,18)) < 0",
         params);
+    await db.doQuery(
+        "UPDATE contract_unstakes SET status_id = ? WHERE status_id = ? AND cooldown_end_block >= ? AND block_index < ?",
+        [statusIds.valid, statusIds.completed, blockIndex, blockIndex]);
+    return (rows || []).map(row => row.tick_id);
 }
 
-async function reverseCooldownMaturities(db, blockIndex, network, coin){
+// A path deletes its ledger rows and resets its status together or not at all, and a schema gap
+// undoes that path alone: a replica without the contract tables still reverses its capability
+// maturities. A savepoint statement that fails aborts the whole rollback, because committing
+// after a failed undo would keep a half-reversed maturity.
+async function runMaturityPath(db, path, reverse){
+    const savepoint = 'cooldown_maturity_' + path;
+    let tickIds = [];
+    await db.doQuery('SAVEPOINT ' + savepoint);
     try {
-        let completedStatusId = await db.getStatusId('completed');
-        let validStatusId = await db.getStatusId('valid');
-        if(completedStatusId === null || validStatusId === null) return [];
-        let gasTick = gasTickSymbol();
-        let deleteReleases = gateRegistry.activeAt(MATURITY_ESCROW_REVERSAL_KEY, network, coin, Number(blockIndex), null);
-        const tickIds = [];
-        if(gasTick){
-            const rows = await db.doQuery(
-                "SELECT t.id AS tick_id FROM index_tickers t WHERE t.tick = ? AND EXISTS (" +
-                "SELECT 1 FROM unstakes u WHERE u.status_id = ? AND u.cooldown_end_block >= ? AND u.block_index < ?)",
-                [gasTick, completedStatusId, blockIndex, blockIndex], null, { rethrow: true });
-            tickIds.push(...(rows || []).map(row => row.tick_id));
-            await deleteCapabilityMaturityLedgerRows(db, gasTick, completedStatusId, blockIndex, deleteReleases);
-        }
-        const contractRows = await db.doQuery(
-            "SELECT DISTINCT tick_id FROM contract_unstakes " +
-            "WHERE status_id = ? AND cooldown_end_block >= ? AND block_index < ?",
-            [completedStatusId, blockIndex, blockIndex], null, { rethrow: true });
-        tickIds.push(...(contractRows || []).map(row => row.tick_id));
-        await deleteContractMaturityLedgerRows(db, completedStatusId, blockIndex, deleteReleases);
-        await db.doQuery(
-            "UPDATE unstakes SET status_id = ? WHERE status_id = ? AND cooldown_end_block >= ? AND block_index < ?",
-            [validStatusId, completedStatusId, blockIndex, blockIndex]);
-        await db.doQuery(
-            "UPDATE contract_unstakes SET status_id = ? WHERE status_id = ? AND cooldown_end_block >= ? AND block_index < ?",
-            [validStatusId, completedStatusId, blockIndex, blockIndex]);
-        return tokenRefold.unionTickIds(tickIds);
+        tickIds = await reverse();
+    } catch(e){
+        if(!isSchemaGapError(e)) throw e;
+        await db.doQuery('ROLLBACK TO SAVEPOINT ' + savepoint);
+        logger.warn('ClientRollback: ' + path + ' cooldown maturity reversal skipped on schema gap errno ' + e.errno);
+    }
+    await db.doQuery('RELEASE SAVEPOINT ' + savepoint);
+    return tickIds;
+}
+
+// The two paths touch different unstake tables and match ledger rows only through them, so their
+// order does not change the result.
+async function reverseCooldownMaturities(db, blockIndex, network, coin){
+    const statusIds = {};
+    try {
+        statusIds.completed = await db.getStatusId('completed');
+        statusIds.valid = await db.getStatusId('valid');
     } catch(e){
         if(!isSchemaGapError(e)) throw e;
         return [];
     }
+    if(statusIds.completed === null || statusIds.valid === null) return [];
+    const gasTick = gasTickSymbol();
+    const deleteReleases = gateRegistry.activeAt(MATURITY_ESCROW_REVERSAL_KEY, network, coin, Number(blockIndex), null);
+    const tickIds = await runMaturityPath(db, 'contract', () =>
+        reverseContractMaturities(db, statusIds, blockIndex, deleteReleases));
+    if(gasTick) tickIds.push(...await runMaturityPath(db, 'capability', () =>
+        reverseCapabilityMaturities(db, gasTick, statusIds, blockIndex, deleteReleases)));
+    return tokenRefold.unionTickIds(tickIds);
 }
 
 class ClientRollback {
@@ -967,7 +999,8 @@ class ClientRollback {
             let refoldTickIds = [];
             if(firstActionIndex !== null){
                 try {
-                    refoldTickIds = await tokenRefold.collectRefoldTickIds(this.db, firstActionIndex, this.dataTables);
+                    refoldTickIds = await tokenRefold.collectRefoldTickIds(this.db, firstActionIndex,
+                        this.dataTables, { network: this.network, coin: this.coin, blockIndex: block_index });
                 } catch(e){
                     if(!isSchemaGapError(e)) throw e;
                 }
@@ -1399,7 +1432,8 @@ class ClientRollback {
             // Runs after every delete, as the source's refresh does, and BEFORE the supply
             // recompute below, which reads tokens.decimals.
             try {
-                const refold = await tokenRefold.refoldTokenRows(this.db, refoldTickIds);
+                const refold = await tokenRefold.refoldTokenRows(this.db, refoldTickIds,
+                    { network: this.network, coin: this.coin, blockIndex: block_index - 1 });
                 if(refold.skipped.length)
                     logger.warn('ClientRollback: tokens refold skipped ' + refold.skipped.length + ' tick(s) whose first ' +
                         'issuance is not held locally (truncated replica?); their supply keeps the source value until ' +

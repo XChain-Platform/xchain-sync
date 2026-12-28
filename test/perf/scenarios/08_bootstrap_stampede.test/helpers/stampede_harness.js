@@ -138,6 +138,8 @@ function startSnapshotRequests(server, concurrency) {
                 timeout: 300000,
                 decompress: false,
                 httpAgent: STAMPEDE_AGENT,
+                // Every bootstrapping node has its own address; one address holds two streams at most.
+                headers: { 'X-Forwarded-For': '192.0.2.' + (i + 1) },
                 // Keep the 503 body available so a refusal can be inspected
                 // the way a real client's retry logic would inspect it.
                 validateStatus: () => true
@@ -309,6 +311,7 @@ class StampedeHarness {
 
         this.server = createServer(this.sourceDb, SERVER_PORT);
         this.server.config.WS_MAX_PER_IP = 20;
+        this.server.config.TRUST_PROXY = true; // startSnapshotRequests names a client address each
         if (opts.maxConcurrentSnapshots !== undefined) {
             process.env.MAX_CONCURRENT_SNAPSHOTS = String(opts.maxConcurrentSnapshots);
         }
@@ -322,6 +325,7 @@ class StampedeHarness {
         // stampede so the measured poll latencies are live-block cycles, not
         // backfill.
         this.server.poller.lastPolledBlock = 0;
+        this.server.poller.lastPolledBlockHash = null;
         await this.server.pollUntil(STAMPEDE_BLOCKS);
         const follower = await connectFollower(this.server.getWsUrl());
         const received = [];

@@ -37,7 +37,9 @@ const GENERATED_COLUMNS = Object.freeze({
     // Numeric shadow of amount, GENERATED ALWAYS AS (CAST(amount AS DECIMAL(65,18))) VIRTUAL.
     balances: Object.freeze(['amount_num']),
     // Binary-collation shadow of state_key, GENERATED ALWAYS AS (state_key) VIRTUAL.
-    contract_state: Object.freeze(['state_key_bin'])
+    contract_state: Object.freeze(['state_key_bin']),
+    // Indexed projection of the historical LOWER(tick) name lookup.
+    index_tickers: Object.freeze(['tick_lower'])
 });
 
 // The generated columns of `table` as a Set, empty for every table that has none.

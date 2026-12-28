@@ -146,6 +146,19 @@ function generatedDecimalCastAllowed(item, k){
         ['virtual', 'stored'].includes(item[k + 12].lower) && k + 13 === item.length;
 }
 
+// Admit exactly LOWER/LCASE of one identifier declared by this CREATE TABLE.
+// The complete generated-column shape is required so the call cannot appear in
+// a default, check, nested expression, or expression with a second argument.
+function generatedLowerAllowed(item, k, declaredColumns){
+    return isWord(item[k - 4], 'generated') && isWord(item[k - 3], 'always') &&
+        isWord(item[k - 2], 'as') && isPunct(item[k - 1], '(') &&
+        item[k] && item[k].kind === 'word' && ['lower', 'lcase'].includes(item[k].lower) &&
+        isPunct(item[k + 1], '(') && item[k + 2] && item[k + 2].kind === 'ident' &&
+        declaredColumns.has(item[k + 2].value) && isPunct(item[k + 3], ')') &&
+        isPunct(item[k + 4], ')') && item[k + 5] && item[k + 5].kind === 'word' &&
+        ['virtual', 'stored'].includes(item[k + 5].lower) && k + 6 === item.length;
+}
+
 // Accept CREATE TABLE [IF NOT EXISTS] <name> ( and nothing else as the head.
 function parseHead(tokens, tableName){
     if(!isWord(tokens[0], 'create') || !isWord(tokens[1], 'table')) return refuse('DDL does not start with CREATE TABLE');
@@ -188,17 +201,18 @@ function splitBody(tokens, start){
 // function, as the name of a key or referenced table, or, inside a key with no
 // CHECK, as a column carrying a single prefix length. Quoted and bare names are
 // treated alike because MariaDB resolves a backtick name before ( as a call.
-function parenAllowed(item, k, prefixAllowed){
+function parenAllowed(item, k, prefixAllowed, declaredColumns){
     const name = item[k];
     if(name.kind === 'word' && CALLABLE.has(name.lower)) return true;
     if(generatedDecimalCastAllowed(item, k)) return true;
+    if(generatedLowerAllowed(item, k, declaredColumns)) return true;
     if(item[k - 1] && NAME_BEFORE_PAREN.has(item[k - 1].lower)) return true;
     return prefixAllowed && item[k + 2] && item[k + 2].kind === 'number' && /^\d+$/.test(item[k + 2].text) && isPunct(item[k + 3], ')');
 }
 
 // Check one column or index definition: no source forms, no unlisted function
 // calls and no foreign key into a table outside the replicated set.
-function checkItem(item, referenceable){
+function checkItem(item, referenceable, declaredColumns){
     const first = item[0];
     if(isWord(first, 'like')) return refuse('DDL uses LIKE inside the column list');
     if(first.kind !== 'ident' && first.kind !== 'word') return refuse('DDL column list item does not start with a name');
@@ -209,7 +223,7 @@ function checkItem(item, referenceable){
     for(let k = 0; k < item.length; k++){
         const token = item[k];
         if(token.kind !== 'word' && token.kind !== 'ident') continue;
-        if(isPunct(item[k + 1], '(') && !parenAllowed(item, k, prefixAllowed))
+        if(isPunct(item[k + 1], '(') && !parenAllowed(item, k, prefixAllowed, declaredColumns))
             return refuse('DDL calls a disallowed function: ' + token.text);
         if(token.kind !== 'word') continue;
         if(BODY_DENY.has(token.lower)) return refuse('DDL uses a disallowed word in the column list: ' + token.text);
@@ -282,8 +296,10 @@ function parseCreateTableDdl(sql, tableName, referenceable){
     if(body.valid === false) return body;
     if(!body.items.some(item => item[0].kind === 'ident' || !ITEM_KEYWORDS.has(item[0].lower)))
         return refuse('DDL declares no column');
+    const declaredColumns = new Set(body.items.filter(item =>
+        item[0].kind === 'ident' || !ITEM_KEYWORDS.has(item[0].lower)).map(item => item[0].value));
     for(const item of body.items){
-        const check = checkItem(item, referenceable);
+        const check = checkItem(item, referenceable, declaredColumns);
         if(!check.valid) return check;
     }
     const tail = parseOptions(lexed.tokens, body.next);

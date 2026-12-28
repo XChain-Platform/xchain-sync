@@ -103,8 +103,10 @@ describe('Database.ensureReplicatedColumns()', function () {
         assert.deepStrictEqual(alters, [
             'ALTER TABLE `orders` ADD COLUMN `give_ownership` TINYINT(1) NOT NULL DEFAULT 0',
             'ALTER TABLE `orders` ADD COLUMN `get_ownership` TINYINT(1) NOT NULL DEFAULT 0',
+            'ALTER TABLE `orders` ADD COLUMN `match_price_key` VARCHAR(320) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER `payout_legs`',
             'ALTER TABLE `swaps` ADD COLUMN `give_ownership` TINYINT(1) NOT NULL DEFAULT 0',
             'ALTER TABLE `swaps` ADD COLUMN `get_ownership` TINYINT(1) NOT NULL DEFAULT 0',
+            'ALTER TABLE `index_tickers` ADD COLUMN `tick_lower` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (LOWER(`tick`)) VIRTUAL AFTER `block_index`',
             'ALTER TABLE `state_tree_roots` ADD COLUMN `contract_state_root` CHAR(64) NULL AFTER `block_merkle_root`',
             'ALTER TABLE `state_tree_roots` ADD COLUMN `contract_state_root_shadow` CHAR(64) NULL AFTER `contract_state_root`',
             'ALTER TABLE `state_tree_roots` ADD COLUMN `balances_root_escrow_shadow` CHAR(64) NULL AFTER `contract_state_root_shadow`',

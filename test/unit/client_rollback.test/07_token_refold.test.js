@@ -92,15 +92,15 @@ function indexerRoot(){
 // Runs getTokenInfo + createToken exactly as updateTokenInfo does, over a stub whose
 // doQuery answers the replay SELECT with the surviving issues in the source's row shape,
 // and returns the UPDATE's bound values keyed by FOLD_COLUMNS.
-async function sourceFold(root, issues){
-    let req = (rel) => require(path.join(root, rel)); // sibling root is resolved per run
+async function sourceFold(root, issues, context = {}){ let req = (rel) => require(path.join(root, rel));
     let config = {}, captured = null;
     req('src/config/wire_fields.js').applyWireFields(config);
     req('src/config/token_limits.js').applyTokenSupplyLimits(config);
+    Object.assign(config, { NETWORK: context.network || 'regtest', COIN: context.coin || 'BTC' });
     let util = Object.assign({ safeToString: (v) => (v === null || v === undefined) ? null : String(v) },
         req('src/utility/validation/value_checks.js'), req('src/utility/bcmath.js'));
     let byName = (map, v) => { let k = Object.keys(map).find(id => map[id] === v); return k === undefined ? null : Number(k); };
-    let db = Object.assign({ util, config }, req('src/db/issues/token_info.js'),
+    let db = Object.assign({ util, config, blockIndex: context.blockIndex || 999 }, req('src/db/issues/token_info.js'),
         req('src/db/tokens/token_writer.js'), req('src/db/database/normalize.js'));
     db.createTicker = async (t) => util.isNull(t) ? null : byName(TICKERS, t);
     db.createAddress = async (a) => util.isNull(a) ? null : byName(ADDRESSES, a);
@@ -129,9 +129,10 @@ function updateColumns(sql){
     return m[1].split(',').map(c => c.trim().replace(/ ?= ?\?$/, ''));
 }
 
-const rollbackOn = (db) => new ClientRollback(db, new Utility(), 'BTC', 'regtest').rollback(1000);
+const rollbackOn = (db, network = 'regtest') => new ClientRollback(db, new Utility(), 'BTC', network).rollback(1000);
 // Builds a replica and rolls it back from action 500.
-async function rolled(issues, row){ let r = replica(issues, row, 500); await rollbackOn(r.db); return r; }
+async function rolled(issues, row, network = 'regtest'){
+    let r = replica(issues, row, 500); await rollbackOn(r.db, network); return r; }
 
 // Rolls back from action 500, orphaning `edit`; `surviving` is the history the reorg keeps.
 const reorg = async (edit, row, surviving = [GENESIS, SURVIVING_EDIT]) => (await rolled(surviving.concat([edit]), row)).world;
@@ -305,8 +306,8 @@ function replayShape(sql){
         orderBy: s.slice(order + 10).replace(/^i\.tick_id asc,/, '') };
 }
 // The one replay SELECT the replica's refold issues for a reorg.
-async function replicaReplaySql(){
-    let { db } = await rolled([GENESIS, SURVIVING_EDIT, ORPHANED_TRANSFER], editedRow({ owner_id: 2 }));
+async function replicaReplaySql(network = 'regtest'){ let { db } = await rolled(
+    [GENESIS, SURVIVING_EDIT, ORPHANED_TRANSFER], editedRow({ owner_id: 2 }), network);
     let calls = db.doQuery.getCalls().filter(c => /FROM issues i /.test(c.args[0]));
     assert.strictEqual(calls.length, 1, 'expected exactly one replay SELECT from the refold');
     return calls[0].args[0];
@@ -316,24 +317,27 @@ async function replicaReplaySql(){
 describe('ClientRollback token refold: replay SELECT parity with the indexer', function(){
     quiet();
     itIndexer('selects the same issues, in the same order, as the indexer replay SELECT', async function(root){
-        sourceFold.replaySql = null;
-        await sourceFold(root, [GENESIS, SURVIVING_EDIT]);
-        assert.ok(sourceFold.replaySql, 'the indexer fold issued no replay SELECT');
-        let [src, rep] = [replayShape(sourceFold.replaySql), replayShape(await replicaReplaySql())];
-        assert.deepStrictEqual(src.columns.filter(c => !rep.columns.includes(c)), [], 'the replica omits issue columns the source folds');
-        delete src.columns; delete rep.columns;
-        assert.deepStrictEqual(rep, src, 'foldRowsSql (src/db/token_refold.js) no longer matches issueReplay.rowsQuery (xchain-indexer ' +
-            'src/db/issues/token_info.js); the replica refold would replay a different set or order of issues');
+        for(const network of ['mainnet', 'regtest']){
+            sourceFold.replaySql = null;
+            await sourceFold(root, [GENESIS, SURVIVING_EDIT], { network, blockIndex: 999 });
+            assert.ok(sourceFold.replaySql, 'the indexer fold issued no replay SELECT');
+            let [src, rep] = [replayShape(sourceFold.replaySql), replayShape(await replicaReplaySql(network))];
+            assert.deepStrictEqual(src.columns.filter(c => !rep.columns.includes(c)), [], network + ': replica columns');
+            delete src.columns; delete rep.columns;
+            assert.deepStrictEqual(rep, src, network + ': foldRowsSql (src/db/token_refold.js) no longer matches ' +
+                'issueReplay.rowsQuery (xchain-indexer src/db/issues/token_info.js)');
+        }
     });
     it('the shape keeps what it compares, and changes under every drift it must catch', async function(){
         let sql = await replicaReplaySql(), shape = replayShape(sql);
         assert.ok(shape.joins.includes('inner join actions a1 on(a1.action_index=i.action_index)'), JSON.stringify(shape.joins));
+        assert.ok(shape.joins.includes('left join transactions t1 on(t1.tx_index=a1.tx_index)'), JSON.stringify(shape.joins));
         assert.deepStrictEqual([shape.where, shape.orderBy], ["s1.status='valid' and i.tick_id=<ticks>", 'i.action_index asc']);
         for(let [name, mutated] of Object.entries({
             'an extra INNER JOIN': sql.replace('WHERE ', 'INNER JOIN foo f ON (f.id=i.id) WHERE '),
             'an extra WHERE bound': sql.replace(' ORDER BY', ' AND t1.block_index <= ? ORDER BY'),
             'a reversed order': sql.replace(/i\.action_index ASC$/, 'i.action_index DESC'),
-            'an INNER JOIN turned LEFT': sql.replace('INNER JOIN transactions', 'LEFT JOIN transactions') })){
+            'a LEFT JOIN turned INNER': sql.replace('LEFT JOIN transactions', 'INNER JOIN transactions') })){
             assert.notStrictEqual(mutated, sql, name + ' did not apply to the captured SQL');
             assert.notDeepStrictEqual(replayShape(mutated), shape, name + ' is invisible to replayShape');
         }

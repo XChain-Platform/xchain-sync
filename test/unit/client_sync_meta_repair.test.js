@@ -211,6 +211,20 @@ describe('ClientSync sync_meta repair pending record placement', function(){
 describe('ClientSync sync_meta repair under a strict hold or reorg', function(){
     registerClientSyncHooks(assignRepairState);
 
+    it('keeps the pending range when the source page fails', async function(){
+        const failure = new Error('source read failed');
+        sinon.stub(axios, 'get').rejects(failure);
+
+        await assert.rejects(
+            sync.repairChangedSyncMetaAfterCatchUp('http://source1:3006',
+                appliedResult([changedEpoch(91, 100)]), 100),
+            error => error === failure
+        );
+
+        assert.strictEqual(applier.replaceSyncMetaRange.called, false);
+        assert.deepStrictEqual(storedRanges(), [{ start_block: 91, end_block: 100 }]);
+    });
+
     it('defers the write under a strict hold raised during the download without stopping the pass', async function(){
         sinon.stub(axios, 'get').callsFake(async () => { sync._strictConfirmPending.add(95); return page(91); });
 

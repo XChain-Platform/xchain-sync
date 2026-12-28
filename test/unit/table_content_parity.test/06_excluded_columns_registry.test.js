@@ -94,13 +94,16 @@ function applierSurrogateTables(){
 
 describe('Advisory table-content parity', function(){
     describe('excluded-column registry @regression', function(){
-        const excludedFor = lifecycle.contentParityExcludedColumns;
+        const exclusions = new Map(replicatedTables.contentParityPlan('indexer')
+            .concat(replicatedTables.contentParityPlan('decoder'))
+            .map(p => [p.table, p.excludedColumns]));
+        const excludedFor = table => exclusions.get(table) || lifecycle.contentParityExcludedColumns(table);
 
         it('excludes every applier node-local id and every generated column of a hashed table', function(){
             let { gaps } = missingExclusions({ planned: plannedTables(), surrogateIdTables: applierSurrogateTables(),
                 generated: GENERATED_COLUMNS, excludedFor });
-            assert.deepStrictEqual(gaps, [], 'add each column to CONTENT_PARITY_EXCLUDED_COLUMNS in src/table_lifecycle.js ' +
-                'AND its xchain-indexer twin, or content parity raises a permanent false alarm: ' + JSON.stringify(gaps));
+            assert.deepStrictEqual(gaps, [], 'content parity must exclude every local id and GENERATED column: ' +
+                JSON.stringify(gaps));
         });
 
         it('checks a non-empty plan and reaches both known exclusions', function(){

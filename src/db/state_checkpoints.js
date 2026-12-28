@@ -29,7 +29,8 @@
 // The columns a checkpoint is served with. One list for every read below, so the
 // latest, the range and the single-height views can never disagree on shape.
 const CHECKPOINT_COLS = 'chain, network, block_index, block_hash, ledger_hash, actions_hash, ' +
-    'contract_hash, checkpoint_seq, snapshot_block, state_root, state_root_version, ' +
+    'contract_hash, checkpoint_seq, snapshot_block, supersedes_from, rules_digest, ' +
+    'state_root, state_root_version, ' +
     'block_merkle_root, block_merkle_version, validator_signatures';
 
 module.exports = {

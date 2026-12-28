@@ -34,6 +34,7 @@ const assert = require('assert');
 
 const lifecycle       = require('../../src/table_lifecycle');
 const replicatedTables = require('../../src/schema/replicated_tables');
+const { generatedColumns } = require('../../src/schema/generated_columns');
 
 // The coverage-contract cases are registered by three helpers so that no one
 // describe callback carries the whole suite.
@@ -49,9 +50,12 @@ function registerCoverageCases(){
             let covered    = new Set(plan.map(p => p.table));
             let excluded   = replicatedTables.contentParityExclusions(dbType);
 
-            for(const step of plan)
-                assert.deepStrictEqual(step.excludedColumns,
-                    lifecycle.contentParityExcludedColumns(step.table));
+            for(const step of plan){
+                let columns = lifecycle.contentParityExcludedColumns(step.table)
+                    .concat([...generatedColumns(step.table)]);
+                if(step.table === 'orders') columns.push('match_price_key');
+                assert.deepStrictEqual(step.excludedColumns, [...new Set(columns)]);
+            }
 
             let orphans = replicated.filter(t => !covered.has(t) && excluded[t] === undefined);
             assert.deepStrictEqual(orphans, [],

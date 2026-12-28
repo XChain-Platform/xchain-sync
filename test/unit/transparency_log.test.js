@@ -17,7 +17,10 @@ const { withDbMixins } = require('../helpers/db_mixins.js');
 let log, db;
 
 function setUpLog(){
-    db = withDbMixins({ doQuery: sinon.stub().resolves([]) });
+    db = withDbMixins({
+        doQuery: sinon.stub().resolves([]),
+        doQueryStrict(...args){ return this.doQuery(...args); }
+    });
     log = new TransparencyLog(db);
 }
 

@@ -48,7 +48,9 @@ describe('stake weight collation activation row twin', function () {
     });
 
     it('is byte-identical to the xchain-indexer canonical row', function () {
-        const verdict = siblingCheckout(__dirname, '../../../../xchain-indexer/src/protocol_changes/shared_rows_3.js');
+        const verdict = process.env.XCHAIN_INDEXER_DIR
+            ? { usable: true, path: path.join(process.env.XCHAIN_INDEXER_DIR, 'src/protocol_changes/shared_rows_3.js') }
+            : siblingCheckout(__dirname, '../../../../xchain-indexer/src/protocol_changes/shared_rows_3.js');
         const ours = extractRow(fs.readFileSync(oursPath, 'utf8'), ROW_KEY);
         const theirs = extractRow(readIndexerCanonical(verdict), ROW_KEY);
         assert.strictEqual(ours, theirs, ROW_KEY + ' in ' + oursPath + ' differs from ' + verdict.path);

@@ -33,6 +33,7 @@ require('./gate_registry/shared_rows_2.js');
 require('./gate_registry/shared_rows_3.js');
 require('./gate_registry/shared_rows_4.js');
 require('./gate_registry/shared_rows_5.js');
+require('./gate_registry/shared_rows_6.js');
 
 const { registry } = core;
 registerRows(registry, process.env);
@@ -57,6 +58,17 @@ registry.addGate('consensus-constants.ACTIVATION_DELAY_BLOCKS_BY_COIN', 'constan
 registry.addGate('consensus-constants.BTC_STAKE_CAPABILITIES', 'constant', stakeCapabilities());
 registry.addGate('consensus-constants.GAS_TICK', 'constant', 'XCHAIN');
 registry.addGate('consensus-constants.VALIDATOR_QUERY_LIMIT', 'constant', coins.getCoinConfig('BTC', 'mainnet').VALIDATOR_QUERY_LIMIT);
+registry.addGate('issue_no_tx_replay_activation.ISSUE_NO_TX_REPLAY_ACTIVATION', 'height', {
+    mainnet: core.UNARMED,
+    'BTC:mainnet': 982272,
+    'LTC:mainnet': 3238988,
+    'DOGE:mainnet': 6520420,
+    testnet: core.UNARMED,
+    'BTC:testnet': 169121,
+    'LTC:testnet': 5206175,
+    'DOGE:testnet': 68219171,
+    regtest: 0,
+});
 registry.addGate('launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION', 'height', {
     mainnet: 980200,
     testnet: core.UNPINNED,

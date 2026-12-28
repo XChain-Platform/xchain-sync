@@ -15,11 +15,12 @@ const path   = require('path');
 const ROOT = path.join(__dirname, '../../..');
 const REGISTRY_PATH = path.join(ROOT, 'src/consensus/gate_registry.js');
 const PARTS_DIR = path.join(ROOT, 'src/consensus/gate_registry');
-const PARTS = ['shared_rows_1.js', 'shared_rows_2.js', 'shared_rows_3.js', 'shared_rows_4.js', 'shared_rows_5.js'];
+const PARTS = ['shared_rows_1.js', 'shared_rows_2.js', 'shared_rows_3.js',
+    'shared_rows_4.js', 'shared_rows_5.js', 'shared_rows_6.js'];
 const registry = require(REGISTRY_PATH);
 const manifest = require(path.join(ROOT, 'src/consensus/armed_map/manifest.js'));
 
-describe('consensus gate registry', function () {
+function registerRegistryValidationTests() {
     it('throws on a duplicate key', function () {
         const { createRegistry } = require(path.join(PARTS_DIR, 'core.js'));
         const writable = createRegistry();
@@ -40,7 +41,9 @@ describe('consensus gate registry', function () {
             assert.ok(!/\brequire\s*\(/.test(block), part + ' SHARED block contains require()');
         }
     });
+}
 
+function registerRegistryRowTests() {
     it('names UNARMED instead of spelling its numeric sentinel in shared gate rows', function () {
         const rows = [
             ['shared_rows_1.js', 'archive_rollback_author_scope_activation.ARCHIVE_ROLLBACK_AUTHOR_SCOPE_ACTIVATION', 1],
@@ -53,7 +56,8 @@ describe('consensus gate registry', function () {
         for (const [part, key, expected] of rows) {
             const source = fs.readFileSync(path.join(PARTS_DIR, part), 'utf8');
             const start = source.indexOf("addGate('" + key + "'");
-            const end = source.indexOf('\n});', start);
+            const lineEnd = source.indexOf('\n', start);
+            const end = source.slice(start, lineEnd).includes(');') ? lineEnd : source.indexOf('\n});', start);
             assert.notStrictEqual(start, -1, key);
             assert.notStrictEqual(end, -1, key);
             const declaration = source.slice(start, end);
@@ -61,7 +65,8 @@ describe('consensus gate registry', function () {
             assert.doesNotMatch(declaration, /\b9999999999\b/, key);
         }
         const attest = registry.get('attest_chain_response_activation.ATTEST_CHAIN_RESPONSE_ACTIVATION');
-        assert.deepStrictEqual([attest['BTC:mainnet'], attest['BTC:testnet'], attest.regtest], [registry.UNARMED, 166300, 0]);
+        assert.deepStrictEqual([attest['BTC:mainnet'], attest['BTC:testnet'], attest.regtest],
+            [registry.UNARMED, 166300, 0]);
     });
     it('has exactly the manifest row count', function () {
         const expected = new Set(manifest.EXPECTED_KEYS);
@@ -78,4 +83,9 @@ describe('consensus gate registry', function () {
         copy.regtest = 10;
         assert.strictEqual(stored.regtest, 0);
     });
+}
+
+describe('consensus gate registry', function () {
+    registerRegistryValidationTests();
+    registerRegistryRowTests();
 });

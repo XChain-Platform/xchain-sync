@@ -482,8 +482,10 @@ class Database {
         let drift = [
             { table: 'orders', column: 'give_ownership', migration: 'orders-give-ownership' },
             { table: 'orders', column: 'get_ownership',  migration: 'orders-get-ownership' },
+            { table: 'orders', column: 'match_price_key', migration: 'orders-match-price-key' },
             { table: 'swaps',  column: 'give_ownership', migration: 'swaps-give-ownership' },
             { table: 'swaps',  column: 'get_ownership',  migration: 'swaps-get-ownership' },
+            { table: 'index_tickers', column: 'tick_lower', migration: 'index-tickers-tick-lower' },
             { table: 'state_tree_roots', column: 'contract_state_root',
               migration: 'state-tree-roots-contract-state-root' },
             { table: 'state_tree_roots', column: 'contract_state_root_shadow',
@@ -763,6 +765,14 @@ class Database {
             // A getNetBalance read on a busy address scans the whole ledger table without these.
             { table: 'credits',          indexName: 'credits_address_tick_amount', columns: '(address_id, tick_id, amount)', migration: 'credits-credits-address-tick-amount' },
             { table: 'debits',           indexName: 'debits_address_tick_amount',  columns: '(address_id, tick_id, amount)', migration: 'debits-debits-address-tick-amount' },
+            { table: 'credits',          indexName: 'credits_address_action_tick', columns: '(address_id, action_index, tick_id)', migration: 'credits-address-action-tick' },
+            { table: 'debits',           indexName: 'debits_address_action_tick',  columns: '(address_id, action_index, tick_id)', migration: 'debits-address-action-tick' },
+            { table: 'index_tickers',    indexName: 'tick_lower', columns: '(tick_lower(250), id)', migration: 'index-tickers-tick-lower-index' },
+            { table: 'list_items',       indexName: 'action_item', columns: '(action_index, item_id)', migration: 'list-items-action-item' },
+            { table: 'orders',           indexName: 'match_book', columns: '(get_coin_id, get_tick_id, give_coin_id, give_tick_id, match_price_key DESC, action_index ASC)', migration: 'orders-match-book' },
+            { table: 'order_statuses',   indexName: 'latest_order', columns: '(order_action_index, action_index, status_id)', migration: 'order-statuses-latest-order' },
+            { table: 'swaps',            indexName: 'match_book', columns: '(get_coin_id, get_tick_id, give_coin_id, give_tick_id, action_index)', migration: 'swaps-match-book' },
+            { table: 'swap_statuses',    indexName: 'latest_swap', columns: '(swap_action_index, action_index, status_id)', migration: 'swap-statuses-latest-swap' },
             // Per-block state-hash request_status and poll_finalize reads, the resolved-row
             // and finalized-poll sync reads, and the reorg resets all select on these columns.
             { table: 'attests',          indexName: 'version_resolved',   columns: '(version, resolved_block)', migration: 'attests-version-resolved' },

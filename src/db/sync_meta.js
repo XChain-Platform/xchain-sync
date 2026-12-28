@@ -259,7 +259,9 @@ module.exports = {
     },
 
     async findSyncMetaRange(startBlock, endBlock, limit){
-        return await this.doQuery(
+        // Both callers treat an empty range as authoritative, so a query fault
+        // must not collapse to the same result as a genuinely empty range.
+        return await this.doQueryStrict(
             `SELECT block_index, block_time, ledger_hash, actions_hash, contract_hash, logged_at
              FROM sync_meta
              WHERE block_index >= ? AND block_index <= ?
@@ -309,6 +311,28 @@ module.exports = {
         return await this.doQuery("SELECT MAX(block_index) AS tip FROM sync_meta", null, conn);
     },
 
+    // The newest recorded height in (floor, top] whose row matches the blocks row in
+    // the same view, one row carrying `tip`, or none. The join order is fixed so the
+    // scan walks block_index down and stops at the first match, the tip in steady state.
+    async findNewestMatchingSyncMeta(floor, top, conn){
+        return await this.doQuery(
+            `SELECT s.block_index AS tip
+             FROM sync_meta s
+             STRAIGHT_JOIN blocks b ON b.block_index = s.block_index
+             LEFT JOIN index_transactions t1 ON (t1.id=b.ledger_hash_id)
+             LEFT JOIN index_transactions t2 ON (t2.id=b.actions_hash_id)
+             LEFT JOIN index_transactions t3 ON (t3.id=b.contract_hash_id)
+             WHERE s.block_index > ? AND s.block_index <= ?
+               AND s.block_time <=> b.block_time
+               AND s.ledger_hash <=> t1.hash
+               AND s.actions_hash <=> t2.hash
+               AND s.contract_hash <=> t3.hash
+             ORDER BY s.block_index DESC
+             LIMIT 1`,
+            [floor, top], conn
+        );
+    },
+
     // The three hashes recorded for one height, at most one row.
     async getRecordedBlockHashes(height){
         return await this.doQuery(
@@ -317,9 +341,9 @@ module.exports = {
     },
 
     // The lowest and highest recorded block, one row carrying `lo` and `hi`.
-    async getSyncMetaBounds(){
+    async getSyncMetaBounds(conn){
         return await this.doQuery(
-            "SELECT MIN(block_index) AS lo, MAX(block_index) AS hi FROM sync_meta"
+            "SELECT MIN(block_index) AS lo, MAX(block_index) AS hi FROM sync_meta", null, conn
         );
     },
 

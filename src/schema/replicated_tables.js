@@ -115,6 +115,7 @@
  ********************************************************************/
 
 const lifecycle = require('../table_lifecycle');
+const { generatedColumns } = require('./generated_columns');
 
 // These hub-mirror tables never ride a sync payload, but a follower can run its
 // own hub_db_sync subscription and therefore needs their source DDL admitted by
@@ -283,7 +284,9 @@ function contentParityPlan(dbType){
         if(lifecycle.contentParityCarveOut(table, type) !== null) return; // operator ruling
         if(OPERATIONAL_LOG_TABLES.includes(table)) return;               // ids diverge by construction
         if(plan.some(p => p.table === table)) return;                    // topology buckets can overlap
-        const excludedColumns = lifecycle.contentParityExcludedColumns(table);
+        let columns = lifecycle.contentParityExcludedColumns(table).concat([...generatedColumns(table)]);
+        if(table === 'orders') columns.push('match_price_key'); // Source startup backfills old rows locally.
+        const excludedColumns = [...new Set(columns)];
         plan.push({ table, bound, excludedColumns });
     };
     for(let table of (t.blockScoped || [])) add(table, 'block');

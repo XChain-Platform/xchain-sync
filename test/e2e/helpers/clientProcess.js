@@ -137,6 +137,19 @@ class ClientProcess {
         await this.sync.withApplyLock(() => {});
     }
 
+    // Wait until every event the server has already sent is received and handled.
+    // The socket is ordered, so the pong arrives after all of them; the chain read
+    // then covers their handlers, a reorg rollback included.
+    async drainEvents() {
+        let ws = this.sync.wsConns[0];
+        await new Promise((resolve, reject) => {
+            ws.once('pong', resolve);
+            ws.once('close', () => reject(new Error('socket closed while draining events')));
+            ws.ping();
+        });
+        await this.sync._wsEventChain;
+    }
+
     getLastAppliedBlock() {
         return this.sync.lastAppliedBlock;
     }

@@ -76,6 +76,32 @@ describe('remote CREATE TABLE lexing follows MariaDB default sql_mode', function
         assert.deepStrictEqual(validateCreateTableDdl(sql, 'balances'), { valid: true });
     });
 
+    it('accepts the generated lowercase ticker projection', function(){
+        const sql = 'CREATE TABLE `index_tickers` (' +
+            '`id` bigint unsigned NOT NULL, ' +
+            '`tick` text CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, ' +
+            '`tick_lower` text CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (lower(`tick`)) VIRTUAL, ' +
+            'KEY `tick_lower` (`tick_lower`(250),`id`)' +
+            ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin';
+        assert.deepStrictEqual(validateCreateTableDdl(sql, 'index_tickers'), { valid: true });
+    });
+
+    it('limits LOWER and LCASE to one same-table column in a generated projection', function(){
+        const cases = [
+            ['blocks', 'CREATE TABLE `blocks` (`tick` text, `x` text DEFAULT (lower(`tick`)))'],
+            ['blocks', 'CREATE TABLE `blocks` (`tick` text, `x` text CHECK (lower(`tick`) = `tick`))'],
+            ['index_tickers', 'CREATE TABLE `index_tickers` (`tick` text, `x` text GENERATED ALWAYS AS (lower(`missing`)) VIRTUAL)'],
+            ['index_tickers', 'CREATE TABLE `index_tickers` (`tick` text, `x` text GENERATED ALWAYS AS (lower(lower(`tick`))) VIRTUAL)'],
+            ['index_tickers', 'CREATE TABLE `index_tickers` (`tick` text, `x` text GENERATED ALWAYS AS (lower(`tick`, `tick`)) VIRTUAL)']
+        ];
+        for(const [table, sql] of cases)
+            assert.strictEqual(validateCreateTableDdl(sql, table).valid, false, sql);
+
+        const lcase = 'CREATE TABLE `index_tickers` (`tick` text, `tick_lower` text ' +
+            'GENERATED ALWAYS AS (lcase(`tick`)) VIRTUAL)';
+        assert.deepStrictEqual(validateCreateTableDdl(lcase, 'index_tickers'), { valid: true });
+    });
+
     it('keeps cast refused outside the generated decimal shadow form', function(){
         const defaultCast = 'CREATE TABLE `balances` (`amount` decimal(65,18) DEFAULT (cast(1 as decimal(65,18))))';
         const textCast = 'CREATE TABLE `balances` (`amount` text, `copy` text ' +

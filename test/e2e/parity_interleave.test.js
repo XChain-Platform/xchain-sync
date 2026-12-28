@@ -262,6 +262,9 @@ describe('E2E: Interleaved disconnect/reorg/restart parity (property)', function
 
         // Settle the source log too (a catch-up snapshot fills sync_meta above its recorded tip).
         await server.pollUntil(tip);
+        // A reorg event still queued here would roll the replica back between two table reads.
+        await waitForConnected(client);
+        await client.drainEvents();
         await waitForQuiesce();
         try {
             await assertReplicaByteIdentical(sourceDb, replicaDb);

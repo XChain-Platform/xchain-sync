@@ -40,17 +40,7 @@ function archiveResetCalls(db){
         typeof call.args[0] === 'string' && ARCHIVE_RESET.test(call.args[0]));
 }
 
-describe('ClientRollback invalid_archive parent reset @regression', function(){
-    beforeEach(function(){
-        sinon.stub(console, 'log');
-        sinon.stub(console, 'warn');
-        sinon.stub(console, 'error');
-    });
-
-    afterEach(function(){
-        sinon.restore();
-    });
-
+function registerArchiveResetSuccessTests(){
     it('resets one surviving parent from each network using the first orphaned action index', async function(){
         for(const network of NETWORKS){
             const db = createMockDb(500);
@@ -78,7 +68,9 @@ describe('ClientRollback invalid_archive parent reset @regression', function(){
             assert.strictEqual(archiveResetCalls(db).length, 0);
         }
     });
+}
 
+function registerArchiveResetFailureTests(){
     it('swallows missing-table and missing-column errors from the reset', async function(){
         for(const network of NETWORKS){
             for(const errno of [1146, 1054]){
@@ -101,4 +93,19 @@ describe('ClientRollback invalid_archive parent reset @regression', function(){
             assert.strictEqual(db.rollbackTransaction.calledOnce, true);
         }
     });
+}
+
+describe('ClientRollback invalid_archive parent reset @regression', function(){
+    beforeEach(function(){
+        sinon.stub(console, 'log');
+        sinon.stub(console, 'warn');
+        sinon.stub(console, 'error');
+    });
+
+    afterEach(function(){
+        sinon.restore();
+    });
+
+    registerArchiveResetSuccessTests();
+    registerArchiveResetFailureTests();
 });

@@ -56,8 +56,10 @@ describe('01 Payload Throughput', function () {
         server.config.BLOCK_POLL_INTERVAL = 50;
         await server.start();
 
-        // Reset poller to start from block 0 so it will process all blocks
+        // Reset poller to start from block 0 so it will process all blocks. The height and its hash
+        // are one identity: beside the tip's hash a rewound height is deferred on every poll.
         server.poller.lastPolledBlock = 0;
+        server.poller.lastPolledBlockHash = null;
 
         const collector = new MetricsCollector({ name: label, warmupBlocks: 5 });
         collector.start();

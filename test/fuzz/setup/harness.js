@@ -29,6 +29,7 @@ function createMockDb() {
     return withDbMixins({
         dbName: 'test_db',
         doQuery: sinon.stub().resolves([]),
+        doQueryStrict: sinon.stub().resolves([]),
         getBlockHashRow: sinon.stub().resolves(null),
         getLastBlock: sinon.stub().resolves(null),
         getFirstActionIndex: sinon.stub().resolves(null),

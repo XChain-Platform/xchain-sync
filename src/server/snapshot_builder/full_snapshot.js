@@ -24,7 +24,7 @@ const { encodeRow, bigIntReplacer } = require('../../util/wire_codec');
 const { getLogger } = require('../../observability');
 const { SnapshotStreamWriter } = require('./stream_writer');
 const { setHashHeaders } = require('./hash_headers');
-const { collectUnrecordedSyncMetaRows } = require('./sync_meta_tail');
+const { planSyncMetaRows } = require('./sync_meta_tail');
 const logger = getLogger();
 
 module.exports = {
@@ -66,9 +66,9 @@ module.exports = {
         let totalRows = 0;
         // Any table read error aborts the snapshot before its closing frame.
         for(let table of tableOrder){
-            const extras = table === 'sync_meta'
-                ? await collectUnrecordedSyncMetaRows(db, 0, lastBlock, conn)
-                : [];
+            const { keepRow, extras } = table === 'sync_meta'
+                ? await planSyncMetaRows(db, 0, lastBlock, conn)
+                : { keepRow: null, extras: [] };
             let count = await db.getTableCount(table, conn);
             if(count === 0 && extras.length === 0) continue;
 
@@ -80,6 +80,7 @@ module.exports = {
             let rowStream = db.streamTableRows(table, conn);
             try {
                 for await (let row of rowStream){
+                    if(keepRow && !keepRow(row)) continue;
                     if(!firstRow) await writer.write(',');
                     firstRow = false;
                     await writer.write(JSON.stringify(encodeRow(row), bigIntReplacer));

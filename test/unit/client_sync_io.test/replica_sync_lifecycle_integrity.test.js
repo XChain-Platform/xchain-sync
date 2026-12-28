@@ -177,6 +177,61 @@ describe('ClientSync tail lookup healing @regression', function(){
     });
 });
 
+describe('ClientSync tail lookup healing @regression', function(){
+    quietConsole();
+
+    it('refuses a live block after a held startup heal @regression', async function(){
+        const { sync, db, state } = makeSync({
+            VERIFY_RECOMPUTE: true,
+            SYNC_BOOTSTRAP_DEPTH: { 'BTC:MAINNET': 100 }
+        });
+        db.getLastBlock.resolves(105);
+        state.set('verified_tip:indexer', '100');
+        sinon.stub(sync, 'fetchAndApplySchema').resolves();
+        const page = sinon.stub(sync, 'syncLookupTablesPaged').rejects(new Error('lookup unavailable'));
+        const walk = sinon.stub(sync, 'verifyUnverifiedTail').resolves('ok');
+
+        await sync.synchronizeStoredReplica();
+        const blocked = await sync.liveBlockBlockedByUnverifiedTail({ block_index: 106 });
+
+        assert.strictEqual(blocked, true);
+        assert.strictEqual(page.callCount, 2);
+        assert.strictEqual(walk.called, false);
+        assert.strictEqual(sync.isHalted(), false);
+    });
+
+    it('walks a live tail only after lookup healing recovers @regression', async function(){
+        const { sync, state } = makeSync({
+            VERIFY_RECOMPUTE: true,
+            SYNC_BOOTSTRAP_DEPTH: { 'BTC:MAINNET': 100 }
+        });
+        sync.lastAppliedBlock = 105;
+        state.set('verified_tip:indexer', '100');
+        const page = sinon.stub(sync, 'syncLookupTablesPaged').resolves(true);
+        const walk = sinon.stub(sync, 'verifyUnverifiedTail').resolves('ok');
+
+        assert.strictEqual(await sync.liveBlockBlockedByUnverifiedTail({ block_index: 106 }), false);
+        assert.deepStrictEqual(page.firstCall.args[1], { tip: 105 });
+        assert.ok(page.calledBefore(walk));
+    });
+
+    it('holds a live block and schedules catch-up when lookup healing moves @regression', async function(){
+        const { sync, state } = makeSync({
+            VERIFY_RECOMPUTE: true,
+            SYNC_BOOTSTRAP_DEPTH: { 'BTC:MAINNET': 100 }
+        });
+        sync.lastAppliedBlock = 105;
+        state.set('verified_tip:indexer', '100');
+        sinon.stub(sync, 'syncLookupTablesPaged').resolves(false);
+        const walk = sinon.stub(sync, 'verifyUnverifiedTail').resolves('ok');
+
+        assert.strictEqual(await sync.liveBlockBlockedByUnverifiedTail({ block_index: 106 }), true);
+        assert.strictEqual(walk.called, false);
+        assert.strictEqual(sync._catchUpPending, true);
+        assert.strictEqual(sync._catchUpTipMoved, true);
+    });
+});
+
 describe('ClientSync lookup overflow routing @regression', function(){
     quietConsole();
 

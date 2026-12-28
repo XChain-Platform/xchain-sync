@@ -12,10 +12,12 @@ const http    = require('http');
 const WebSocket = require('ws');
 const ServerPoller     = require('../../../src/server/poller');
 const BlockBroadcaster = require('../../../src/server/block_broadcaster');
+const seedReorgWindow  = require('../../../src/server/poller/reorg_window_seed');
 const TransparencyLog  = require('../../../src/server/transparency_log');
 const SnapshotBuilder  = require('../../../src/server/snapshot_builder');
 const testDb           = require('./testDb');
 const { createApp } = require('../../../src/api');
+const { getLogger } = require('../../../src/observability');
 
 class ServerProcess {
 
@@ -125,33 +127,7 @@ class ServerProcess {
             });
         });
 
-        // Initialize poller state to match production semantics: lastPolledBlock
-        // starts at the current chain tip, so the poll loop only streams *new*
-        // blocks. Tests that need the poller to process pre-seeded history use
-        // replayFromStart(), which rewinds the cursor and its paired identity.
-        this.poller.lastPolledBlock = await this.sourceDb.getLastBlock();
-        // Also seed lastPolledBlockHash, exactly as production ServerPoller.start()
-        // does. Without it the hash stays null and the net-forward reorg guard
-        // (which is gated on lastPolledBlockHash !== null) never arms, so a reorg
-        // that rolls back then readvances to an equal-or-higher tip is missed
-        // entirely and the replica is left with stale orphaned blocks.
-        this.poller.lastPolledBlockHash = (this.poller.lastPolledBlock !== null)
-            ? await this.poller.sourceBlockHash(this.poller.lastPolledBlock) : null;
-        // Pre-populate recentBroadcastHashes for the blocks already present at start,
-        // mirroring a production poller that has been running and streamed them. The
-        // net-forward reorg walk-back reads these PRE-reorg hashes to descend to the
-        // true fork point; with the map empty (these blocks reached the replica via the
-        // bootstrap snapshot, not the poller) the walk-back can't go below the start
-        // tip, so a reorg into a pre-seeded block is only partially rolled back and the
-        // replica keeps a stale orphan -> recompute halt. Bounded to the same window the
-        // live poller retains (ServerPoller.recentHashCap).
-        if(this.poller.lastPolledBlock !== null){
-            let floor = Math.max(1, this.poller.lastPolledBlock - this.poller.recentHashCap + 1);
-            for(let bi = floor; bi <= this.poller.lastPolledBlock; bi++){
-                let h = await this.poller.sourceBlockHash(bi);
-                if(h !== null) this.poller.recentBroadcastHashes.set(bi, h);
-            }
-        }
+        if (!await this.resumeFromLog()) await this.initializeAtTip();
         // Publish the initialized cursor and source status before timers begin, ensuring
         // the first status broadcast cannot advertise constructor defaults.
         await this.poller.updateStatus();
@@ -178,6 +154,47 @@ class ServerProcess {
         this.statusInterval = setInterval(() => {
             this.broadcaster.broadcastStatus(this.chain, this.network);
         }, this.config.WS_STATUS_INTERVAL);
+    }
+
+    // Resume a restarted server from its durable log, as ServerPoller.start() does, so
+    // blocks and reorgs the previous poller never saw are recorded rather than skipped.
+    // Returns false when there is no log to resume from.
+    async resumeFromLog() {
+        if (!this.log) return false;
+        this.poller.lastPolledBlock = await this.poller.resumeCursor();
+        if (this.poller.lastPolledBlock === null) return false;
+        this.poller.lastPolledBlockHash = await seedReorgWindow(this.poller, getLogger());
+        await this.poller.backfillGaps();
+        return true;
+    }
+
+    // Start a poller with an empty log at the current chain tip, so the poll loop only
+    // streams *new* blocks. Tests that need the poller to process pre-seeded history use
+    // replayFromStart(), which rewinds the cursor and its paired identity.
+    async initializeAtTip() {
+        this.poller.lastPolledBlock = await this.sourceDb.getLastBlock();
+        // Also seed lastPolledBlockHash, exactly as production ServerPoller.start()
+        // does. Without it the hash stays null and the net-forward reorg guard
+        // (which is gated on lastPolledBlockHash !== null) never arms, so a reorg
+        // that rolls back then readvances to an equal-or-higher tip is missed
+        // entirely and the replica is left with stale orphaned blocks.
+        this.poller.lastPolledBlockHash = (this.poller.lastPolledBlock !== null)
+            ? await this.poller.sourceBlockHash(this.poller.lastPolledBlock) : null;
+        // Pre-populate recentBroadcastHashes for the blocks already present at start,
+        // mirroring a production poller that has been running and streamed them. The
+        // net-forward reorg walk-back reads these PRE-reorg hashes to descend to the
+        // true fork point; with the map empty (these blocks reached the replica via the
+        // bootstrap snapshot, not the poller) the walk-back can't go below the start
+        // tip, so a reorg into a pre-seeded block is only partially rolled back and the
+        // replica keeps a stale orphan -> recompute halt. Bounded to the same window the
+        // live poller retains (ServerPoller.recentHashCap).
+        if(this.poller.lastPolledBlock !== null){
+            let floor = Math.max(1, this.poller.lastPolledBlock - this.poller.recentHashCap + 1);
+            for(let bi = floor; bi <= this.poller.lastPolledBlock; bi++){
+                let h = await this.poller.sourceBlockHash(bi);
+                if(h !== null) this.poller.recentBroadcastHashes.set(bi, h);
+            }
+        }
     }
 
     async stop() {

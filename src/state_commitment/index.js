@@ -797,7 +797,7 @@ async function computeFollowerBalancesRoot(db, smt, chain, network, blockIndex, 
     }
     root = await applySmtUpdates(smt, root, updates);
     if(SUB.isEscrowLockedLeafActive(blockIndex, network, chain)){
-        root = await ESC.applyEscrowLeaves(db, smt, root, chain, network, blockIndex);
+        root = await ESC.applyEscrowLeaves(db, smt, root, chain, network, blockIndex, applySmtUpdates);
     }
     return { balancesRoot: root, shadowBalanceUpdates, escShadow };
 }
@@ -855,7 +855,7 @@ async function computeFollowerRoots(db, chain, network, blockIndex, touchedKeys,
     // every chain today (the shadow map is empty).
     const balancesEscrowShadow = !escShadow ? null :
         await ESC.resolveShadowBalancesRoot(db, smt, chain, network, blockIndex, shadowBalanceUpdates,
-            () => buildFullBalancesRoot(db, chain, network, blockIndex, { forceEscrowLeaves: true }, smt));
+            () => buildFullBalancesRoot(db, chain, network, blockIndex, { forceEscrowLeaves: true }, smt), applySmtUpdates);
     const blockMerkleRoot = await computeBlockMerkleRoot(db, blockIndex, network, chain);
 
     // Every tree and proof above reads block-local rows through nodeStore. Flush

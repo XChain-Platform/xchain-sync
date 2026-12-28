@@ -59,6 +59,7 @@ function prepareDb(){
     db.getLastBlock.resolves(110);
     db.getBlockHashRow.resolves({ ledger_hash: 'l110', actions_hash: 'a110', contract_hash: 'c110' });
     sinon.stub(db, 'getSyncMetaTip').resolves([{ tip: 104 }]);
+    sinon.stub(db, 'findNewestMatchingSyncMeta').resolves([{ tip: 104 }]);
     db.getBlockHashRowsInRange = sinon.stub().resolves(syncMetaRows(105, 110));
     return db;
 }
@@ -153,6 +154,7 @@ describe('SnapshotBuilder sync_meta tail parity on incremental and edge snapshot
     it('does not query a synthetic tail when sync_meta already reaches the tip', async function () {
         const db = prepareDb();
         db.getSyncMetaTip.resolves([{ tip: 110 }]);
+        db.findNewestMatchingSyncMeta.resolves([{ tip: 110 }]);
         db.getFirstActionIndex.resolves(null);
         db.doQuery.resolves([{ table_name: 'sync_meta' }]);
         sinon.stub(db, 'streamRowsFromBlockKey').returns(Readable.from(syncMetaRows(100, 110)));
@@ -173,5 +175,71 @@ describe('SnapshotBuilder sync_meta tail parity on incremental and edge snapshot
 
         assert.deepStrictEqual(body.tables, {});
         assert.strictEqual(db.getSyncMetaTip.called, false);
+    });
+});
+
+// A log whose newest rows describe orphaned blocks: 109 and 110 were replaced and
+// 111 no longer exists on the source.
+function orphanedLogDb(){
+    const db = prepareDb();
+    db.getSyncMetaTip.resolves([{ tip: 111 }]);
+    db.findNewestMatchingSyncMeta.resolves([{ tip: 108 }]);
+    db.getBlockHashRowsInRange = sinon.stub().callsFake(async (from, to) => syncMetaRows(from, to));
+    db.getFirstActionIndex.resolves(null);
+    db.doQuery.resolves([{ table_name: 'sync_meta' }]);
+    return db;
+}
+
+function orphanedRows(){
+    return syncMetaRows(100, 111).map(row => row.block_index <= 108 ? row :
+        { ...row, ledger_hash: 'orphan', actions_hash: 'orphan', contract_hash: 'orphan' });
+}
+
+describe('SnapshotBuilder sync_meta rows recorded before a reorg', function () {
+    useBuilder();
+
+    it('ships an incremental snapshot the rows of its own blocks, none above its height', async function () {
+        const db = orphanedLogDb();
+        sinon.stub(db, 'streamRowsFromBlockKey').returns(Readable.from(orphanedRows()));
+
+        const body = await collectSnapshot(res => builder.streamIncrementalSnapshot(db, 100, res, 'BTC'));
+
+        assert.deepStrictEqual(body.tables.sync_meta.map(row => row.ledger_hash),
+            syncMetaRows(100, 110).map(row => row.ledger_hash));
+        assert.deepStrictEqual(db.getBlockHashRowsInRange.firstCall.args.slice(0, 2), [109, 110]);
+    });
+
+    it('ships a full snapshot the rows of its own blocks, none above its height', async function () {
+        const db = orphanedLogDb();
+        db.getTableCount.resolves(12);
+        db.streamTableRows.returns(Readable.from(orphanedRows()));
+
+        const body = await collectSnapshot(res => builder.streamFullSnapshot(db, res));
+
+        assert.deepStrictEqual(body.tables.sync_meta.map(row => row.ledger_hash),
+            syncMetaRows(100, 110).map(row => row.ledger_hash));
+    });
+
+    it('starts at the first recorded height when no recorded row matches', async function () {
+        const db = orphanedLogDb();
+        db.findNewestMatchingSyncMeta.resolves([]);
+        sinon.stub(db, 'getSyncMetaBounds').resolves([{ lo: 105, hi: 111 }]);
+        sinon.stub(db, 'streamRowsFromBlockKey').returns(Readable.from(orphanedRows().slice(5)));
+
+        const body = await collectSnapshot(res => builder.streamIncrementalSnapshot(db, 100, res, 'BTC'));
+
+        assert.deepStrictEqual(body.tables.sync_meta.map(row => row.ledger_hash),
+            syncMetaRows(105, 110).map(row => row.ledger_hash));
+    });
+
+    it('searches for the match through the pinned snapshot connection', async function () {
+        const db = orphanedLogDb();
+        sinon.stub(db, 'streamRowsFromBlockKey').returns(Readable.from(orphanedRows()));
+
+        await collectSnapshot(res => builder.streamIncrementalSnapshot(db, 100, res, 'BTC'));
+
+        const [floor, top, conn] = db.findNewestMatchingSyncMeta.firstCall.args;
+        assert.deepStrictEqual([floor, top], [-1, 110]);
+        assert.strictEqual(conn._snapshotConn, true);
     });
 });

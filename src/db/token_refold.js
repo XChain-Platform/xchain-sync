@@ -53,6 +53,9 @@
 
 const mathjs = require('mathjs');
 const { isSchemaGapError } = require('./tables/schema_gap');
+const gateRegistry = require('../consensus/gate_registry');
+
+const ISSUE_NO_TX_REPLAY_KEY = 'issue_no_tx_replay_activation.ISSUE_NO_TX_REPLAY_ACTIVATION';
 
 // Wire-field lists the source's normalizeDataValues applies, restricted to the keys
 // the fold produces (xchain-indexer/src/config/wire_fields.js, token_limits.js).
@@ -210,10 +213,10 @@ function foldIssueRows(rows){
     return out;
 }
 
-// rowsQuery for a set of ticks. The INNER JOINs are the source's, so an issue whose
-// action, transaction, ticker, source address or status does not resolve drops out on
-// both sides alike.
-function foldRowsSql(n){
+// rowsQuery for a set of ticks. The transaction join follows the source's replay gate;
+// the other joins keep unresolved actions, tickers, source addresses and statuses out.
+function foldRowsSql(n, includeNoTx){
+    const transactionJoin = includeNoTx ? 'LEFT JOIN' : 'INNER JOIN';
     return "SELECT i.tick_id, i.action_index, i.max_supply, i.max_mint, i.decimals, i.description, " +
         "i.lock_max_supply, i.lock_mint_supply, i.lock_mint, i.lock_max_mint, i.lock_description, " +
         "i.lock_sleep, i.lock_callback, i.callback_block, i.callback_amount, i.mint_address_max, " +
@@ -222,7 +225,7 @@ function foldRowsSql(n){
         "t3.id AS callback_tick_ref " +
         "FROM issues i " +
         "INNER JOIN actions a1 ON (a1.action_index=i.action_index) " +
-        "INNER JOIN transactions t1 ON (t1.tx_index=a1.tx_index) " +
+        transactionJoin + " transactions t1 ON (t1.tx_index=a1.tx_index) " +
         "INNER JOIN index_tickers t2 ON (t2.id=i.tick_id) " +
         "INNER JOIN index_addresses a2 ON (a2.id=a1.source_id) " +
         "INNER JOIN index_statuses s1 ON (s1.id=i.status_id) " +
@@ -232,11 +235,18 @@ function foldRowsSql(n){
         "ORDER BY i.tick_id ASC, i.action_index ASC";
 }
 
-async function foldTicks(db, tickIds){
+function noTxReplayActive(context){
+    if(!context) return false;
+    return gateRegistry.activeAt(ISSUE_NO_TX_REPLAY_KEY,
+        context.network, context.coin, context.blockIndex, null);
+}
+
+async function foldTicks(db, tickIds, context){
     let out = new Map();
+    const includeNoTx = noTxReplayActive(context);
     for(let i = 0; i < tickIds.length; i += CHUNK){
         let part = tickIds.slice(i, i + CHUNK);
-        let rows = await db.doQuery(foldRowsSql(part.length), part, null, { rethrow: true });
+        let rows = await db.doQuery(foldRowsSql(part.length, includeNoTx), part, null, { rethrow: true });
         for(let [k, v] of foldIssueRows(rows)) out.set(k, v);
     }
     return out;
@@ -245,7 +255,7 @@ async function foldTicks(db, tickIds){
 // Mirrors the ticker-bearing branches of the indexer's entityQueryFor*Tables. Its
 // joins are part of the set definition: a row with an unresolved ticker or source
 // address does not enter the source rollback's ticker list.
-function refoldTickQuery(table){
+function refoldTickQuery(table, includeNoTx){
     if(LEDGER_TICK_TABLES.has(table))
         return "SELECT DISTINCT m.tick_id AS tick_id FROM " + table + " m " +
             "INNER JOIN index_tickers t1 ON (t1.id=m.tick_id) " +
@@ -256,10 +266,12 @@ function refoldTickQuery(table){
             "INNER JOIN index_addresses a1 ON (a1.id=m.source_id) WHERE m.action_index >= ?";
     if(!TRANSACTION_TICK_TABLES.has(table)) return false;
     const tickColumn = table === 'swaps' ? 'give_tick_id' : 'tick_id';
+    const transactionJoin = table === 'issues' && includeNoTx ? 'LEFT JOIN' : 'INNER JOIN';
+    const sourceTable = table === 'issues' && includeNoTx ? 'a1' : 't1';
     let joins = "INNER JOIN actions a1 ON (a1.action_index=m.action_index) " +
-        "INNER JOIN transactions t1 ON (t1.tx_index=a1.tx_index) " +
+        transactionJoin + " transactions t1 ON (t1.tx_index=a1.tx_index) " +
         "INNER JOIN index_tickers t2 ON (t2.id=m." + tickColumn + ") " +
-        "INNER JOIN index_addresses a2 ON (a2.id=t1.source_id) ";
+        "INNER JOIN index_addresses a2 ON (a2.id=" + sourceTable + ".source_id) ";
     if(['mints', 'sends', 'fees'].includes(table))
         joins += "LEFT JOIN index_addresses a3 ON (a3.id=m.destination_id) ";
     if(table === 'issues')
@@ -286,10 +298,11 @@ function unionTickIds(...groups){
 
 // Read before the generic deletes, as the source read phase does. Missing legacy
 // tables are skipped independently so one schema gap does not discard the other sets.
-async function collectRefoldTickIds(db, firstActionIndex, tables){
+async function collectRefoldTickIds(db, firstActionIndex, tables, context){
     const found = new Map();
+    const includeNoTx = noTxReplayActive(context);
     for(const table of (tables || [])){
-        const query = refoldTickQuery(table);
+        const query = refoldTickQuery(table, includeNoTx);
         if(!query) continue;
         try {
             const rows = await db.doQuery(query, [firstActionIndex], null, { rethrow: true });
@@ -330,10 +343,10 @@ async function tokenAnchors(db, tickIds){
 // at all: tokens rolls back by action_index, so on a full-history replica a row that
 // outlived the delete always has its first issuance still present, and folding to
 // nothing means the history is not held here.
-async function refoldTokenRows(db, tickIds){
+async function refoldTokenRows(db, tickIds, context){
     let result = { refolded: 0, skipped: [] };
     if(!tickIds || tickIds.length === 0) return result;
-    let folded = await foldTicks(db, tickIds);
+    let folded = await foldTicks(db, tickIds, context);
     let anchors = await tokenAnchors(db, tickIds);
     let sets = FOLD_COLUMNS.map(c => c + '=?').join(', ');
     for(let id of tickIds){

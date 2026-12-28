@@ -11,6 +11,7 @@
 const assert = require('assert');
 
 const BlockHasher = require('../../../src/client/block_hasher');
+const HashVerifier = require('../../../src/client/hash_verifier');
 const Utility     = require('../../../src/util');
 
 // A fake Database serving canned per-table windows. `tables` maps a table name to
@@ -43,10 +44,7 @@ function fakeDb(tables, opts){
 
 const hasherFor = (tables, opts) => new BlockHasher(fakeDb(tables, opts), new Utility());
 
-describe('Advisory table-content parity', function(){
-
-    describe('computeTableContentChecksums', function(){
-
+function registerWindowChecksumTests(){
         it('publishes the window, the block and a sparse per-table map', async function(){
             let h = hasherFor({ sends: [{ action_index: 1, amount: '5' }], blocks: [] });
             let out = await h.computeTableContentChecksums(500, { window: 25 });
@@ -77,7 +75,9 @@ describe('Advisory table-content parity', function(){
                 assert.strictEqual(out.window, 100, 'window ' + String(bad) + ' must not silently empty the window');
             }
         });
+}
 
+function registerIdBoundChecksumTests(){
         it('a source publishes its id ceiling and a follower reuses it verbatim', async function(){
             // Without the published ceiling each side would hash its own tail, and a
             // follower one row behind would "diverge" every poll.
@@ -92,6 +92,30 @@ describe('Advisory table-content parity', function(){
                 .computeTableContentChecksums(10, { window: 2, idBounds: { index_statuses: '3' } });
             assert.strictEqual(follower.tables.index_statuses.h, src.tables.index_statuses.h);
         });
+
+        it('ignores startup-backfilled order price keys without hiding replicated order changes', async function(){
+            let oldRows = [{ action_index: 7, give_amount: '5', match_price_key: null }];
+            let filledRows = [{ action_index: 7, give_amount: '5', match_price_key: '1001' }];
+            let source = await hasherFor({ orders: filledRows }).computeTableContentChecksums(10, { window: 2 });
+            let replica = await hasherFor({ orders: oldRows }).computeTableContentChecksums(10, { window: 2 });
+
+            assert.strictEqual(replica.tables.orders.h, source.tables.orders.h,
+                'an old NULL key must not change the table-content root');
+            assert.strictEqual(new HashVerifier().compareTableContent(10, replica, source).match, true,
+                'an old NULL key must not be reported as divergence');
+
+            let changed = await hasherFor({ orders: [Object.assign({}, oldRows[0], { give_amount: '6' })] })
+                .computeTableContentChecksums(10, { window: 2 });
+            assert.notStrictEqual(changed.tables.orders.h, source.tables.orders.h,
+                'ordinary replicated order columns remain in the comparison');
+        });
+}
+
+describe('Advisory table-content parity', function(){
+
+    describe('computeTableContentChecksums', function(){
+        registerWindowChecksumTests();
+        registerIdBoundChecksumTests();
     });
 });
 
