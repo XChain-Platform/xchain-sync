@@ -102,9 +102,10 @@ describe('02 Snapshot Performance', function () {
         }
 
         it('100 blocks (baseline)', async function () {
-            const { stats, snapshot } = await runFullSnapshot('100blk', Math.min(BLOCK_COUNT, 100), 1);
-            assert.ok(snapshot.block_height >= 100, 'Snapshot should contain blocks');
-            assert.ok(snapshot.tables.blocks.length >= 100, 'Should have all blocks');
+            const count = Math.min(BLOCK_COUNT, 100);
+            const { stats, snapshot } = await runFullSnapshot('100blk', count, 1);
+            assert.ok(snapshot.block_height >= count, 'Snapshot should contain blocks');
+            assert.ok(snapshot.tables.blocks.length >= count, 'Should have all blocks');
             assert.strictEqual(stats.errors.length, 0, 'No errors expected');
         });
 

@@ -109,7 +109,7 @@ describe('mainnet launch validator set activation @regression @tier1', function(
     });
 });
 
-describe('mainnet launch validator set weights @regression @tier1', function(){
+function registerLaunchWeightBoundaryTests(){
     it('excludes a higher-stake outsider from live and historical weights', async function(){
         const sets = await weightSets(makeDb('mainnet'), GENESIS);
         for(const rows of Object.values(sets)){
@@ -142,7 +142,9 @@ describe('mainnet launch validator set weights @regression @tier1', function(){
             }
         }
     });
+}
 
+function registerLaunchWeightBehaviorTests(){
     it('leaves testnet weights open', async function(){
         const sets = await weightSets(makeDb('testnet'), GENESIS);
         for(const rows of Object.values(sets)){
@@ -182,4 +184,9 @@ describe('mainnet launch validator set weights @regression @tier1', function(){
             .replace(/\bconst (network|pubkeys|marks|expression)\b/g, 'let $1');
         assert.strictEqual(ours, fs.readFileSync(indexer, 'utf8'));
     });
+}
+
+describe('mainnet launch validator set weights @regression @tier1', function(){
+    registerLaunchWeightBoundaryTests();
+    registerLaunchWeightBehaviorTests();
 });

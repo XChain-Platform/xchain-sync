@@ -20,7 +20,7 @@ const PARTS = ['shared_rows_1.js', 'shared_rows_2.js', 'shared_rows_3.js',
 const registry = require(REGISTRY_PATH);
 const manifest = require(path.join(ROOT, 'src/consensus/armed_map/manifest.js'));
 
-describe('consensus gate registry', function () {
+function registerRegistryValidationTests() {
     it('throws on a duplicate key', function () {
         const { createRegistry } = require(path.join(PARTS_DIR, 'core.js'));
         const writable = createRegistry();
@@ -41,7 +41,9 @@ describe('consensus gate registry', function () {
             assert.ok(!/\brequire\s*\(/.test(block), part + ' SHARED block contains require()');
         }
     });
+}
 
+function registerRegistryRowTests() {
     it('names UNARMED instead of spelling its numeric sentinel in shared gate rows', function () {
         const rows = [
             ['shared_rows_1.js', 'archive_rollback_author_scope_activation.ARCHIVE_ROLLBACK_AUTHOR_SCOPE_ACTIVATION', 1],
@@ -81,4 +83,9 @@ describe('consensus gate registry', function () {
         copy.regtest = 10;
         assert.strictEqual(stored.regtest, 0);
     });
+}
+
+describe('consensus gate registry', function () {
+    registerRegistryValidationTests();
+    registerRegistryRowTests();
 });

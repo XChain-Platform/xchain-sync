@@ -84,8 +84,7 @@ describe('generated column DDL parser @regression', function(){
     });
 });
 
-describe('generatedColumns: the frozen map matches the indexer and decoder DDL @regression', function(){
-
+function registerGeneratedColumnDdlTest(){
     it('lists exactly the generated columns both schemas declare', function(){
         const present = SQL_DIRS.filter(d => fs.existsSync(d));
         if(present.length !== SQL_DIRS.length){
@@ -113,7 +112,9 @@ describe('generatedColumns: the frozen map matches the indexer and decoder DDL @
             'errno 1906 under STRICT_TRANS_TABLES; one that lost it wastes a column on every ' +
             'insert. Scanned: ' + present.join(', '));
     });
+}
 
+function registerGeneratedColumnLookupTests(){
     it('covers the tables that are actually replicated, which is where it matters', function(){
         // No sibling guard: this one reads only the frozen map and the lifecycle
         // registry, both local, so skipping it when a sibling is absent would have
@@ -143,4 +144,13 @@ describe('generatedColumns: the frozen map matches the indexer and decoder DDL @
     it('returns the generated numeric amount column for balances', function(){
         assert.deepStrictEqual([...generatedColumns('balances')], ['amount_num']);
     });
+
+    it('returns the generated lowercase ticker projection', function(){
+        assert.deepStrictEqual([...generatedColumns('index_tickers')], ['tick_lower']);
+    });
+}
+
+describe('generatedColumns: the frozen map matches the indexer and decoder DDL @regression', function(){
+    registerGeneratedColumnDdlTest();
+    registerGeneratedColumnLookupTests();
 });

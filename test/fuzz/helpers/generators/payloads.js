@@ -32,11 +32,12 @@ const {
 // properties exercise the apply path instead of tripping the version gate.
 const { SCHEMA_VERSION } = require('../../../../src/schema/version');
 
-// Action-scoped table names (subset for payload generation)
+// Action-scoped table names a source may ship (subset for payload generation). balances is
+// derived on the replica and refused in a block or an incremental snapshot, so it stays out.
 const ACTION_TABLES = [
     'sends', 'issues', 'destroys', 'mints', 'tokens', 'credits', 'debits',
     'orders', 'dispensers', 'swaps', 'broadcasts', 'files', 'messages',
-    'fees', 'balances', 'stakes', 'contracts', 'deposits', 'withdrawals',
+    'fees', 'stakes', 'contracts', 'deposits', 'withdrawals',
 ];
 
 /**
@@ -107,11 +108,11 @@ function partialBlockPayload() {
  */
 function snapshotTablesObject() {
     let tableNames = [
-        'blocks', 'transactions', 'actions', 'credits', 'debits', 'balances',
+        'blocks', 'transactions', 'actions', 'credits', 'debits',
         'sends', 'issues', 'tokens', 'orders', 'fees',
         'index_addresses', 'index_transactions', 'index_tickers', 'index_actions',
     ];
-    return fc.subarray(tableNames, { minLength: 0, maxLength: 15 })
+    return fc.subarray(tableNames, { minLength: 0, maxLength: 14 })
         .chain(names =>
             fc.tuple(...names.map(() => rowArray(genericDataRow(), 0, 20)))
                 .map(rowArrays => {
@@ -151,6 +152,14 @@ function partialSnapshotPayload() {
     );
 }
 
+// A parsed JSON reply owns every key it names, `__proto__` included; plain assignment to that
+// key would write into Object.prototype and break the tests that run after this one.
+function ownBranch(parent, key) {
+    if (!Object.hasOwn(parent, key))
+        Object.defineProperty(parent, key, { value: {}, enumerable: true, configurable: true, writable: true });
+    return parent[key];
+}
+
 /** Hub getallconfigs response: nested coin to network to module to params */
 function hubConfigResponse() {
     return fc.array(
@@ -170,10 +179,9 @@ function hubConfigResponse() {
     ).map(entries => {
         let result = {};
         for (let [coin, network, hasIndexer, params] of entries) {
-            if (!result[coin]) result[coin] = {};
-            if (!result[coin][network]) result[coin][network] = {};
+            const modules = ownBranch(ownBranch(result, coin), network);
             if (hasIndexer) {
-                result[coin][network]['xchain-indexer'] = {
+                modules['xchain-indexer'] = {
                     db_host: params.db_host,
                     db_port: params.db_port,
                     name: params.name,

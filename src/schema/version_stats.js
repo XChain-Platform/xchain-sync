@@ -55,6 +55,13 @@
  *       neither replicated columns nor payload shape. Both migrations are mode=auto
  *       and ship with the next fleet release. Decoder is unaffected and stays at 5.
  *
+ *  29 - (indexer only) `orders.match_price_key` and the generated
+ *       `index_tickers.tick_lower` projection are added by the December 26 release.
+ *       A v28 follower cannot store the order key and would try to insert the generated
+ *       ticker projection, so the version bump forces schema healing before rows apply.
+ *       The same frontier carries non-unique ledger, list, order and swap read indexes.
+ *       Decoder is unaffected and stays at 5.
+ *
  * Index-only frontier record (no further version bump):
  *       2026-12-05-explorer-read-indexes adds only non-unique secondary indexes to
  *       the replicated `blocks`, `contracts` and `contract_executions` tables, so it
@@ -89,6 +96,6 @@
 
 const MIGRATION_FRONTIER = require('./migration_frontier');
 
-const SCHEMA_VERSION = { indexer: 28, decoder: 5 };
+const SCHEMA_VERSION = { indexer: 29, decoder: 5 };
 
 module.exports = { SCHEMA_VERSION, MIGRATION_FRONTIER };

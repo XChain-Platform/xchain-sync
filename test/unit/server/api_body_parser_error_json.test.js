@@ -53,6 +53,38 @@ async function withApp(fn) {
     }
 }
 
+function registerBodyParserTests(check) {
+    it('malformed JSON without a key is 400 JSON, not 401', async function () {
+        await check((b) => fetch(b + URL_PATH, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{"validator_id":'
+        }), 400);
+    });
+
+    it('oversize body is 413 JSON', async function () {
+        await check((b) => fetch(b + URL_PATH, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ pad: 'x'.repeat(17 * 1024) })
+        }), 413);
+    });
+
+    it('unsupported charset is a 4xx JSON error', async function () {
+        await withApp(async (base) => {
+            let res = await fetch(base + URL_PATH, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json; charset=utf-16' },
+                body: '{}'
+            });
+            let text = await res.text();
+            assert.ok(res.status >= 400 && res.status < 500);
+            assert.match(res.headers.get('content-type'), /application\/json/);
+            assert.doesNotMatch(text, /node_modules|\/home\/|<pre>/);
+        });
+    });
+}
+
 describe('body-parser rejections answer bounded JSON', function () {
     let prevEnv, prevErr, logged;
 
@@ -88,33 +120,5 @@ describe('body-parser rejections answer bounded JSON', function () {
         }
     }
 
-    it('malformed JSON without a key is 400 JSON, not 401', async function () {
-        await check((b) => fetch(b + URL_PATH, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{"validator_id":'
-        }), 400);
-    });
-
-    it('oversize body is 413 JSON', async function () {
-        await check((b) => fetch(b + URL_PATH, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ pad: 'x'.repeat(17 * 1024) })
-        }), 413);
-    });
-
-    it('unsupported charset is a 4xx JSON error', async function () {
-        await withApp(async (base) => {
-            let res = await fetch(base + URL_PATH, {
-                method: 'POST',
-                headers: { 'content-type': 'application/json; charset=utf-16' },
-                body: '{}'
-            });
-            let text = await res.text();
-            assert.ok(res.status >= 400 && res.status < 500);
-            assert.match(res.headers.get('content-type'), /application\/json/);
-            assert.doesNotMatch(text, /node_modules|\/home\/|<pre>/);
-        });
-    });
+    registerBodyParserTests(check);
 });

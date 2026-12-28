@@ -237,12 +237,12 @@ describe('state-root assembly twins: getNetBalance @regression', function(){
         for(const [src, re, at, expected] of [
             [pair.indexer, /bcnum\(num\)\{/, bcmath,
              "bcnum(num){ let str = String(num).trim(); if(str === 'NaN' || str === 'Infinity' || " +
-             "str === '-Infinity' || !this.isNumeric(num)) return mathjs.bignumber(0); return mathjs.bignumber(str); }"],
+             "str === '-Infinity' || !this.isNumeric(num)) return mathjs.bignumber(0); return parseNumber(str); }"],
             [pair.indexer, /bcstr\(num\)\{/, bcmath, 'bcstr(num){ return this.bcnum(num).toFixed(); }'],
             [pair.indexer, /bcsub\(numA, numB, decimals\)\{/, bcmath,
              'bcsub(numA, numB, decimals){ let a = (!this.isNull(numA)) ? numA : 0; let b = (!this.isNull(numB)) ? ' +
-             'numB : 0; let d = (!this.isNull(decimals)) ? parseInt(decimals) : 0; return this.bcnum(mathjs.format(' +
-             "mathjs.subtract(mathjs.bignumber(a),mathjs.bignumber(b)),{notation: 'fixed', precision: d})); }"],
+             'numB : 0; let d = (!this.isNull(decimals)) ? parseInt(decimals) : 0; return toPlaces(this, ' +
+             'mathjs.subtract(parseNumber(a),parseNumber(b)), d); }'],
             [pair.sync, /function minimalDecimal\(sumExpr\) \{/, 'xchain-sync/src/db/balance_helpers.js',
              "function minimalDecimal(sumExpr) { return \"TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(\" " +
              "sumExpr ' AS CHAR)))'; }"],

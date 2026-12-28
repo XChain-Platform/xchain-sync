@@ -115,10 +115,14 @@ describe('Tier 2 - ServerPoller @tier2', function () {
             ), { numRuns: NUM_RUNS });
         });
 
-        it('never throws when individual DB table reads throw', function () {
+        it('refuses the block when a table read fails, and skips only a table the source lacks', function () {
             return fc.assert(fc.asyncProperty(
-                fc.integer({ min: 0, max: 20 }),
-                async (failIndex) => {
+                fc.integer({ min: 0, max: 60 }),
+                fc.constantFrom(undefined, 1146),
+                async (failIndex, errno) => {
+                    let failure = Object.assign(new Error('fuzz-table-fail'), errno ? { errno } : {});
+                    // Without the probe's answer the poller reads every action-scoped table itself.
+                    db.getNonEmptyActionScopedTables = sinon.stub().resolves(null);
                     db.getBlockHashRow.resolves({
                         block_index: 1, block_time: 100,
                         ledger_hash: 'l', actions_hash: 'a', contract_hash: 'c',
@@ -126,20 +130,22 @@ describe('Tier 2 - ServerPoller @tier2', function () {
 
                     let callCount = 0;
                     db.getBlockScopedRows.callsFake(async () => {
-                        if (callCount++ === failIndex) throw new Error('fuzz-table-fail');
+                        if (callCount++ === failIndex) throw failure;
                         return [];
                     });
                     db.getActionScopedRows.callsFake(async () => {
-                        if (callCount++ === failIndex) throw new Error('fuzz-table-fail');
+                        if (callCount++ === failIndex) throw failure;
                         return [];
                     });
                     db.getTransactions.resolves([]);
                     db.getActions.resolves([]);
                     db.doQuery.resolves([]);
 
-                    // Should not throw; errors are caught per table
-                    let result = await poller.buildBlockPayload(1);
-                    assert.ok(result !== null);
+                    // A half-read block must never go out; only a missing table is skipped.
+                    let build = poller.buildBlockPayload(1);
+                    if (errno) assert.ok(await build !== null);
+                    else await assert.rejects(build, { message: 'fuzz-table-fail' });
+                    assert.ok(callCount > failIndex, 'the failing read was reached');
                 }
             ), { numRuns: NUM_RUNS });
         });

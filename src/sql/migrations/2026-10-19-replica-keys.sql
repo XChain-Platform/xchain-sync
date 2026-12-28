@@ -11,6 +11,22 @@ ALTER TABLE `state_tree_roots` ADD INDEX `block_index` (block_index);
 ALTER TABLE `credits` ADD INDEX `credits_address_tick_amount` (address_id, tick_id, amount);
 -- migration-key: debits-debits-address-tick-amount
 ALTER TABLE `debits` ADD INDEX `debits_address_tick_amount` (address_id, tick_id, amount);
+-- migration-key: credits-address-action-tick
+ALTER TABLE `credits` ADD INDEX `credits_address_action_tick` (address_id, action_index, tick_id);
+-- migration-key: debits-address-action-tick
+ALTER TABLE `debits` ADD INDEX `debits_address_action_tick` (address_id, action_index, tick_id);
+-- migration-key: index-tickers-tick-lower-index
+ALTER TABLE `index_tickers` ADD INDEX `tick_lower` (tick_lower(250), id);
+-- migration-key: list-items-action-item
+ALTER TABLE `list_items` ADD INDEX `action_item` (action_index, item_id);
+-- migration-key: orders-match-book
+ALTER TABLE `orders` ADD INDEX `match_book` (get_coin_id, get_tick_id, give_coin_id, give_tick_id, match_price_key DESC, action_index ASC);
+-- migration-key: order-statuses-latest-order
+ALTER TABLE `order_statuses` ADD INDEX `latest_order` (order_action_index, action_index, status_id);
+-- migration-key: swaps-match-book
+ALTER TABLE `swaps` ADD INDEX `match_book` (get_coin_id, get_tick_id, give_coin_id, give_tick_id, action_index);
+-- migration-key: swap-statuses-latest-swap
+ALTER TABLE `swap_statuses` ADD INDEX `latest_swap` (swap_action_index, action_index, status_id);
 -- migration-key: attests-version-resolved
 ALTER TABLE `attests` ADD INDEX `version_resolved` (version, resolved_block);
 -- migration-key: xcalls-version-resolved

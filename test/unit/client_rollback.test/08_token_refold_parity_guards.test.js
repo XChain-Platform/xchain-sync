@@ -78,8 +78,8 @@ describe('token refold affected-tick parity', function(){
 describe('token refold affected-tick parity', function(){
     it('admits no-transaction ISSUE actions at the replay boundary on mainnet and testnet', async function(){
         const boundaries = [
-            { network: 'mainnet', coin: 'BTC', height: 982200 },
-            { network: 'testnet', coin: 'LTC', height: 5175540 },
+            { network: 'mainnet', coin: 'BTC', height: 982272 },
+            { network: 'testnet', coin: 'LTC', height: 5206175 },
         ];
         for(const boundary of boundaries){
             const sql = [];

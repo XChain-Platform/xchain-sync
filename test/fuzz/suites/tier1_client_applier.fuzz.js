@@ -28,6 +28,7 @@ const {
 } = require('../helpers/generators/payloads');
 const { genericDataRow, rowArray, mixedRows } = require('../helpers/generators/rows');
 const { tolerateMalformed } = require('../helpers/tolerate_malformed');
+const { withBlockNaturalKeys } = require('../helpers/block_natural_keys');
 const { SCHEMA_VERSION } = require('../../../src/schema/version');
 
 let crashLog = [];
@@ -62,28 +63,18 @@ async function runAndLog(fn, input) {
     }
 }
 
-// Give sync_meta rows a block_index too: the applier strips their node-local id and
-// refuses a row left with no columns, so a bare { id } fixture row would throw.
-const BLOCK_INDEX_KEYED_TABLES = ['blocks', 'sync_meta'];
-
-// snapshotTablesObject (helpers/generators/payloads.js) fills every table,
-// including blocks, with genericDataRow()'s random column names, which essentially
-// never happen to name the column block_index. ClientApplier.insertRows requires
-// that natural key for blocks (localSurrogateIdTables), so an unpatched generated
-// snapshot throws on an apply path unrelated to what these properties exercise.
-// Patching it in here keeps the fix inside this suite rather than reshaping the
-// shared generator for every other suite that uses it.
-function withBlockNaturalKeys(snapshot) {
-    if (!snapshot || !snapshot.tables) return snapshot;
-    let tables = { ...snapshot.tables };
-    for (let name of BLOCK_INDEX_KEYED_TABLES) {
-        if (!tables[name]) continue;
-        tables[name] = tables[name].map((row, index) => ({
-            ...row,
-            block_index: row.block_index == null ? index : row.block_index,
-        }));
+// Applies a block. One whose index is no number may be refused by the decimal guard, and then only
+// with its transaction rolled back.
+async function assertBadIndexRolledBack(payload) {
+    db.commitTransaction.resetHistory();
+    db.rollbackTransaction.resetHistory();
+    try {
+        await applier.applyBlock(payload);
+    } catch (e) {
+        if (Number.isFinite(Number(payload && payload.block_index)) || !/^Invalid decimal: /.test(e.message)) throw e;
+        assert.strictEqual(db.commitTransaction.callCount, 0);
+        assert.strictEqual(db.rollbackTransaction.callCount, 1);
     }
-    return { ...snapshot, tables };
 }
 
 // FK edges documented independently of the ordering algorithm: pubkeys.address_id ->
@@ -98,7 +89,7 @@ const BLOCKS_FK_CHILD_BEFORE_PARENT = [
 const BLOCKS_FK_CANDIDATE_TABLES = [
     'pubkeys', 'index_addresses', 'blocks', 'index_transactions',
     'index_actions', 'transactions', 'actions', 'balances', 'sync_meta',
-    'fuzz_alpha', 'fuzz_omega',
+    'sends', 'tokens',
 ];
 
 // Property body for the FK-safe delete-order test: applies a full snapshot naming
@@ -145,7 +136,7 @@ describe('Tier 1 - ClientApplier @tier1', function () {
                     db.beginTransaction.resolves();
                     db.commitTransaction.resolves();
                     db.rollbackTransaction.resolves();
-                    await tolerateMalformed(() => applier.applyBlock(payload));
+                    await tolerateMalformed(() => assertBadIndexRolledBack(payload));
                 }
             ), { numRuns: NUM_RUNS });
         });
@@ -315,10 +306,13 @@ describe('Tier 1 - ClientApplier @tier1', function () {
                 fc.constantFrom('blocks', 'transactions', 'actions', 'credits', 'sends', 'orders'),
                 rowArray(genericDataRow(), 1, 3),
                 async (table, rows) => {
+                    // A blocks row is identified by its height; one without it is refused.
+                    if (table === 'blocks') rows = rows.map((row, i) => ({ ...row, block_index: i + 1 }));
                     db.doQuery.resetHistory();
                     await applier.insertRows(table, rows);
                     if (db.doQuery.callCount > 0) {
-                        let query = db.doQuery.firstCall.args[0];
+                        // A replacing table clears its rows by key before the insert.
+                        let query = db.doQuery.getCalls().map(c => String(c.args[0])).find(q => !/^DELETE FROM `blocks` /.test(q));
                         assert.ok(query.startsWith('INSERT INTO'),
                             'Expected INSERT INTO for ' + table + ', got: ' + query.substring(0, 30));
                         assert.ok(!query.includes('IGNORE'),

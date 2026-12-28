@@ -140,8 +140,8 @@ describe('03 Bootstrap Apply', function () {
         client = createClient(replicaDb, server.getUrl());
         await client.bootstrap();
 
-        // Verify row counts match across all tables
-        const tables = await testDb.getTables(sourceDb);
+        // Verify row counts match across all tables but sync_state, the replica's own bookkeeping
+        const tables = (await testDb.getTables(sourceDb)).filter(table => table !== 'sync_state');
         let mismatches = [];
         for (const table of tables) {
             const sourceCount = await testDb.getRowCount(sourceDb, table);

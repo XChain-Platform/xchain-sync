@@ -1,5 +1,5 @@
 {
-  "armed_map_fingerprint": "e636d74b899ae1ebd1f9f1f93a1c4f9f7ed65a2cd66d5f3f17e309a87b430e4e",
+  "armed_map_fingerprint": "f8cf802271df69dd83468cc22c0d59e50978a9decfa1458e33b79e31ba3c4c53",
   "armed_map_fingerprint_version": 2,
   "armedMapRows": {
     "archive_rollback_author_scope_activation.ARCHIVE_AUTHOR_SCOPE_JOIN_SQL": "c8b6c1753f86fb65689fbc5d72f001e9467d5553a91895a21c9cf48d643e8895",
@@ -13,7 +13,7 @@
     "cooldown_maturity_escrow_reversal_activation.COOLDOWN_MATURITY_ESCROW_REVERSAL_ACTIVATION": "ffea5e49d395bd7abf31736701e946c07fdc26b40d22dbe60d5491edefffcaff",
     "equivocation_header.ENGINE_TAGS": "94a875df3994d065a749bfb02dc3cde78500fe965c4cd0a7f767b7b5e9501401",
     "equivocation_header.EQUIV_HEADER_ACTIVATION": "b64d8f1cbe12e895958c6fb75ae01b793a75112ed7789d8d483ce2affd49ea35",
-    "issue_no_tx_replay_activation.ISSUE_NO_TX_REPLAY_ACTIVATION": "b67a9df13f6ce029ca4cfbc76480e2f4b5fdcb25278f74f5b6815e6fe4dcb460",
+    "issue_no_tx_replay_activation.ISSUE_NO_TX_REPLAY_ACTIVATION": "7d9e4342c82f87ea314204a6d48bf79228099b54bb6b3870e8cfb035ab3c9e3b",
     "launch_validator_set.LAUNCH_VALIDATOR_SET_ACTIVATION": "bb2656b3a07c639f1d6d81e62c3612aad92f42f313d258512fc5aa9f7e71bc6c",
     "launch_validator_set.LAUNCH_VALIDATOR_SET_LIFT_HEIGHT": "9e68f87fd96a78bf97c208af39f422f8e88003d120371872b699b339b7f2915a",
     "launch_validator_set.MAINNET_LAUNCH_VALIDATOR_PUBKEYS": "9b2f09b7323fa27d86d5d90fb37767649dec1e50afb247c2caf47f2167b6337c",
