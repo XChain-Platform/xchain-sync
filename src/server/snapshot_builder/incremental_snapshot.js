@@ -25,7 +25,7 @@ const { encodeRow, encodeTables, bigIntReplacer } = require('../../util/wire_cod
 const { isSchemaGapError } = require('../../db/tables/schema_gap');
 const replicatedTables = require('../../schema/replicated_tables');
 const { collectUpdatedRows } = require('../updated_rows');
-const { activationDelayBlocks } = require('../../consensus-constants');
+const { activationDelayBlocks, coinTicker } = require('../../consensus-constants');
 const { getLogger } = require('../../observability');
 const { SnapshotStreamWriter } = require('./stream_writer');
 const { setHashHeaders } = require('./hash_headers');
@@ -110,10 +110,11 @@ module.exports = {
             writer = new SnapshotStreamWriter(gzip, res);
 
             await writer.write('{"schema_version":' + schemaVersion + ',"block_height":' + lastBlock + ',"since_block":' + sinceBlock + ',"tables":{');
-            await this.streamIncrementalTables(writer, db, dbType, sinceBlock, lastBlock, conn, skipLookups);
+            const firstActionIndex = await this.streamIncrementalTables(writer, db, dbType, sinceBlock, lastBlock, conn, skipLookups);
             await writer.write('}');
             await this.writeIncrementalUpdatedRows(writer, db, dbType, sinceBlock, lastBlock, coin, conn,
                 resolveIncrementalNetwork(db, opts));
+            await this.writeLinkedFileRows(writer, db, dbType, firstActionIndex, coin, conn);
             await writer.write('}');
             await db.commitReadSnapshot(conn);
             snapshotOpen = false;
@@ -133,7 +134,8 @@ module.exports = {
     },
 
     // Write every table of the "tables" object, in dependency order, under the
-    // per-dbType scoping rules built by buildIncrementalSelectCtx.
+    // per-dbType scoping rules built by buildIncrementalSelectCtx. Returns the first
+    // action of the window, null when it has none.
     async streamIncrementalTables(writer, db, dbType, sinceBlock, lastBlock, conn, skipLookups){
         let tableOrder = await this.getOrderedTables(db, conn);
         let first = true;
@@ -143,6 +145,7 @@ module.exports = {
         for(let table of tableOrder){
             first = await this.streamIncrementalTable(writer, db, table, selectCtx, first);
         }
+        return selectCtx.firstActionIndex;
     },
 
     setIncrementalHeaders(res, dbType, schemaVersion, lastBlock, sinceBlock, hashRow){
@@ -315,6 +318,22 @@ module.exports = {
         let delay = requireIncrementalActivationDelay(coin);
         let updated = await collectUpdatedRows(db, sinceBlock, lastBlock, delay, conn, network);
         await writer.write(',"updated_rows":' + JSON.stringify(encodeTables(updated), bigIntReplacer));
+    },
+
+    // Mapping rows a link inside the window wrote under a file below it, in the same
+    // field a live block uses. Files inside the window already stream with every row
+    // they have. The field is written only when a link named such a file.
+    async writeLinkedFileRows(writer, db, dbType, firstActionIndex, coin, conn){
+        if(dbType !== 'indexer' || firstActionIndex == null) return;
+        let rows;
+        try {
+            rows = await db.findLinkedFileMappingsBelow(firstActionIndex, null, firstActionIndex, coinTicker(coin), conn);
+        } catch(e){
+            if(!isSchemaGapError(e)) throw e;
+            return;
+        }
+        if(!rows || rows.length === 0) return;
+        await writer.write(',"linked_files":' + JSON.stringify(encodeTables({ mappings_files: rows }), bigIntReplacer));
     },
 
 };

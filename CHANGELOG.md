@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A block with many actions no longer stops a copy on the read of its changed tokens.
+- A file linked to a token in a later block now shows on the token on copies too.
+- Copies that already miss such a link repair themselves at a routine row count check.
 
 ## [1.0.13] - 2026-12-28
 

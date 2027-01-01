@@ -1028,7 +1028,30 @@ class ServerPoller {
         }
         this.reportActionScopedQueryMetric(metric.scopedQueries, metric.scopedNonEmpty,
                                            Date.now() - metric.scopedStartedAt, metric.probeQueries);
-        return this.addCooldownPayloadRows(payload, block_index, conn);
+        return this.addLinkedFilePayloadRows(payload, block_index, conn);
+    }
+
+    // A LINK writes the mapping of its file under the FILE's older action_index, so the
+    // action-scoped read of this block misses it. Send every row of each older file this
+    // block's links name in a field of its own: a replica that does not know the field
+    // ignores it, while in payload.data it would insert rows it holds a second time.
+    async addLinkedFilePayloadRows(payload, blockIndex, conn){
+        const links = payload.data['links'];
+        if(links && links.length > 0){
+            const own = (payload.data['actions'] || links).map(row => BigInt(row.action_index));
+            const first = own.reduce((a, b) => (b < a ? b : a));
+            const last = own.reduce((a, b) => (b > a ? b : a));
+            try {
+                const rows = await this.db.findLinkedFileMappingsBelow(
+                    String(first), String(last), String(first), this.coinTicker, conn);
+                if(rows && rows.length > 0) payload.linked_files = { mappings_files: rows };
+            } catch(e){
+                // Skip a genuine schema gap; re-throw any transient fault so the
+                // block is retried rather than broadcast incomplete.
+                if(!isSchemaGapError(e)) throw e;
+            }
+        }
+        return this.addCooldownPayloadRows(payload, blockIndex, conn);
     }
 
     async addActionPayloadRows(payload, block_index, conn){

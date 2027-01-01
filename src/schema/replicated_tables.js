@@ -243,6 +243,16 @@ function getInfraTables(dbType){
         ...INFRA_REPAIR_TABLES, 'blocks', 'sync_meta']);
 }
 
+// Stream tables a replica may replace whole from the source once a row-count gap
+// persists: the registry's replicaRepair marks, plus mappings_files. A copy that ran
+// before the source sent a file's rows with its link lacks them for good, and the
+// stream never returns to those blocks. Kept on this side so the byte-twinned
+// registry stays as the indexer ships it; the client and the repair route both read it.
+const REPLACE_REPAIR_TABLES = Object.freeze([...new Set([
+    ...lifecycle.tablesWhere(t => t.replication === 'stream:action' && t.replicaRepair === 'replace'),
+    'mappings_files'
+])]);
+
 // Replicated tables whose content cannot converge between source and replica, so
 // neither the /status row-count check (ClientSync.verifyTableCounts) nor the
 // content-parity plan may compare them. Both read this one declaration.
@@ -364,5 +374,5 @@ module.exports = {
     getTopology, getReplicatedTables, getSchemaHealingTables, getInfraTables,
     missingReplicatedTables, lookupCursorColumn,
     contentParityPlan, contentParityExclusions, OPERATIONAL_LOG_TABLES,
-    ANCHOR_ROOT_SCHEMA_TABLES
+    ANCHOR_ROOT_SCHEMA_TABLES, REPLACE_REPAIR_TABLES
 };

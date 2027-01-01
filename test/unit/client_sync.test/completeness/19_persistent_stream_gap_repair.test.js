@@ -10,9 +10,10 @@
 
 // A dogecoin testnet replica sat 2 mappings_actions rows short of its source (1188 vs
 // 1186) for good: the repair pass re-pages only the append-only index tables, and a
-// stream:action table has no id cursor to re-page from. A table the registry marks
-// replicaRepair 'replace' is now re-read from the source and replaced once its gap
-// outlasts one sweep, and a one-sweep lag is reported at warn, never at error.
+// stream:action table has no id cursor to re-page from. A table on the replace-repair
+// list (the registry's replicaRepair marks and mappings_files) is now re-read from the
+// source and replaced once its gap outlasts one sweep, and a one-sweep lag is reported
+// at warn, never at error.
 //
 // The fake replica below holds real rows per table; getTableCount reads them and the
 // stubbed repair snapshot and insertRows write them, so the sweeps see the repair land.
@@ -21,6 +22,7 @@ const {
     assert, sinon, axios, ClientSync, registerClientSyncHooks
 } = require('../support');
 const tableLifecycle = require('../../../../src/table_lifecycle');
+const { REPLACE_REPAIR_TABLES } = require('../../../../src/schema/replicated_tables');
 const { SCHEMA_VERSION } = require('../../../../src/schema/version');
 
 const SOURCE = 'http://source1:3006';
@@ -42,13 +44,13 @@ async function sweep(counts){
     await sync.maybeVerifyCompleteness(SOURCE, 100);
 }
 
-const sourceCounts = () => ({ mappings_actions: SOURCE_ROWS.length, mappings_files: 5 });
+const sourceCounts = () => ({ mappings_actions: SOURCE_ROWS.length, links: 5 });
 
 function registerFakeReplica(){
     beforeEach(function(){
         config.COMPLETENESS_CHECK_INTERVAL = 60000;
         sync.lastAppliedBlock = 100;
-        local = { mappings_actions: SOURCE_ROWS.slice(0, 1186), mappings_files: [1, 2, 3, 4] };
+        local = { mappings_actions: SOURCE_ROWS.slice(0, 1186), links: [1, 2, 3, 4] };
         snapshot = { schema_version: SCHEMA_VERSION.indexer, block_height: 100,
             tables: { mappings_actions: SOURCE_ROWS.slice() } };
         db.getTableCount = sinon.stub().callsFake(async (table) => (local[table] || []).length);
@@ -91,7 +93,7 @@ function registerRepairTests(){
     });
 
     it('logs a one-sweep lag at warn and never at error', async function(){
-        local.mappings_files = [1, 2, 3, 4, 5];
+        local.links = [1, 2, 3, 4, 5];
         await sweep(sourceCounts());
         local.mappings_actions = SOURCE_ROWS.slice();
         await sweep(sourceCounts());
@@ -106,8 +108,8 @@ function registerRepairTests(){
         for(let i = 0; i < 3; i++) await sweep(sourceCounts());
 
         assert.strictEqual(sync.downloadRepairTable.called, false);
-        assert.strictEqual(local.mappings_files.length, 4);
-        assert.match(lines(console.error), /REPLICA_GAP_PERSISTENT: .*mappings_files short 1 row/);
+        assert.strictEqual(local.links.length, 4);
+        assert.match(lines(console.error), /REPLICA_GAP_PERSISTENT: .*links short 1 row/);
     });
 }
 
@@ -274,6 +276,22 @@ function registerRepairRouteTests(){
         assert.match(axios.get.firstCall.args[0], /\/snapshot-table\/indexer\/bitcoin\/mainnet\/mappings_actions$/);
     });
 
+    it('spends no attempt on a source that does not serve the table for repair yet', async function(){
+        const refused = new Error('Request failed with status code 400');
+        refused.response = { status: 400, data: Buffer.from(JSON.stringify({
+            error: 'Table not replace-repairable: mappings_actions', code: 'REPAIR_TABLE_NOT_ALLOWED' })) };
+        sync.downloadRepairTable.rejects(refused);
+        for(let i = 0; i < 6; i++) await sweep(sourceCounts());
+        assert.strictEqual(sync.downloadRepairTable.callCount, 5, 'every sweep after the first asks again');
+        assert.strictEqual(sync.downloadIncrementalCatchUp.called, false);
+        assert.strictEqual(local.mappings_actions.length, 1186);
+        assert.match(lines(console.warn), /Stream-table repair waits: .* does not serve mappings_actions for repair yet/);
+
+        sync.downloadRepairTable.resolves({ block_height: 100, rows: SOURCE_ROWS.slice() });
+        await sweep(sourceCounts());
+        assert.strictEqual(local.mappings_actions.length, 1188, 'the updated source repairs the copy');
+    });
+
     it('stops after three failed attempts at one gap', async function(){
         snapshot.block_height = 101;
         for(let i = 0; i < 6; i++) await sweep(sourceCounts());
@@ -294,6 +312,16 @@ function registerRegistryTests(){
         for(const table of marked){
             const entry = tableLifecycle.TABLES.find(t => t.table === table);
             assert.strictEqual(entry.replicaRepair, 'replace', table);
+            assert.strictEqual(entry.replication, 'stream:action', table);
+            assert.strictEqual(entry.replicaRollback, 'mirror', table);
+        }
+    });
+
+    it('repairs the registry marks and the file links, all of them mirrored stream tables', function(){
+        const marked = tableLifecycle.tablesWhere(t => t.replicaRepair === 'replace');
+        assert.deepStrictEqual([...REPLACE_REPAIR_TABLES].sort(), [...new Set([...marked, 'mappings_files'])].sort());
+        for(const table of REPLACE_REPAIR_TABLES){
+            const entry = tableLifecycle.entry(table);
             assert.strictEqual(entry.replication, 'stream:action', table);
             assert.strictEqual(entry.replicaRollback, 'mirror', table);
         }

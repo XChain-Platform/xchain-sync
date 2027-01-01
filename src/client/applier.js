@@ -329,6 +329,7 @@ class ClientApplier {
             let data = payload.data;
             await this.insertBlockRows(data);
             await this.applySnapshotRows(payload.snapshot_rows);
+            await this.applyLinkedFiles(payload.linked_files);
             let dbType = (this.db && this.db.dbType) || 'indexer';
             if(dbType === 'indexer'){
                 await this.applyIndexerBlockState(payload, data);
@@ -366,6 +367,22 @@ class ClientApplier {
                 this.ignoreSchemaGap(e);
             }
         }
+    }
+
+    // Replace the mapping rows of exactly the files a payload's linked_files names. Each
+    // file arrives with every row it has, so a row this replica already holds is never
+    // doubled. Ordinary mappings_files rows keep their plain insert.
+    async applyLinkedFiles(tables){
+        if(!tables || typeof tables !== 'object') return;
+        assertSourceTables('linked_files', tables, (this.db && this.db.dbType) || 'indexer');
+        const rows = tables.mappings_files;
+        if(!rows || rows.length === 0) return;
+        if(rows.some(row => row.action_index === undefined || row.action_index === null))
+            throw new Error('Linked file row is missing its action_index');
+        const files = [...new Set(rows.map(row => row.action_index))];
+        for(let i = 0; i < files.length; i += 500)
+            await this.db.deleteRowsByKeyValues('mappings_files', 'action_index', files.slice(i, i + 500));
+        await this.insertRows('mappings_files', rows);
     }
 
     async applyIndexerBlockState(payload, data){
@@ -825,6 +842,7 @@ class ClientApplier {
         try {
             let changedMerkleEpochs = await this.changedMerkleEpochRanges(snapshotData.tables.merkle_epochs);
             await this.insertSnapshotTables(snapshotData.tables, opts);
+            await this.applyLinkedFiles(snapshotData.linked_files);
             // Rebuild balances if this snapshot touched credits/debits. The
             // incremental catch-up inserts new credit/debit rows, but the
             // balances table is a derived aggregate. Without recomputing it
