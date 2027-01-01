@@ -133,7 +133,7 @@ describe('updatedRows.collectUpdatedRows', function(){
 
     it('refreshes surviving tokens rows for ticks touched by ledger changes in the window', async function(){
         let db = fakeDb([
-            { match: 'FROM `tokens` t WHERE t.tick_id IN', rows: [{ id: 5, tick_id: 42, action_index: 100, last_action_index: 100, supply: '1000' }] }
+            { match: 'JOIN `tokens` t ON t.tick_id = u.tick_id', rows: [{ id: 5, tick_id: 42, action_index: 100, last_action_index: 100, supply: '1000' }] }
         ]);
         let out = await collectUpdatedRows(db, 200, 200, 6);
         // The tokens refresh query joins credits/debits/escrows to actions on the
@@ -141,7 +141,7 @@ describe('updatedRows.collectUpdatedRows', function(){
         // ledger table is its own UNION branch (so the block-range predicate pushes
         // down per table instead of materialising a UNION ALL derived table), so the
         // [from, to] pair is bound once per branch -> three (200, 200) pairs.
-        let tq = db.calls.find(c => c.sql.indexOf('FROM `tokens` t WHERE t.tick_id IN') !== -1);
+        let tq = db.calls.find(c => c.sql.indexOf('JOIN `tokens` t ON t.tick_id = u.tick_id') !== -1);
         assert.ok(tq, 'expected the tokens-supply refresh query');
         assert.deepStrictEqual(tq.args, [200, 200, 200, 200, 200, 200]);
         assert.ok(tq.sql.indexOf('FROM credits') !== -1);
@@ -190,7 +190,7 @@ describe('updatedRows.collectUpdatedRows', function(){
         // slashed, so the payload carries the tick once.
         let db = fakeDb([
             { match: 'SELECT i.tick_id FROM issues i', rows: [{ id: 5, tick_id: 42, action_index: 100, owner_id: 77, supply: '1000' }] },
-            { match: 'FROM `tokens` t WHERE t.tick_id IN', rows: [{ id: 5, tick_id: 42, action_index: 100, owner_id: 77, supply: '1000' }] }
+            { match: 'JOIN `tokens` t ON t.tick_id = u.tick_id', rows: [{ id: 5, tick_id: 42, action_index: 100, owner_id: 77, supply: '1000' }] }
         ]);
         let out = await collectUpdatedRows(db, 300, 300, 6);
         assert.strictEqual(out.tokens.length, 1);
