@@ -110,6 +110,13 @@ function sameKeyValue(a, b){
     return a === b;
 }
 
+// Accept an action_index in the two forms a BIGINT UNSIGNED column arrives in (wire_codec.js
+// bigIntTypeCast): a safe whole number, or plain decimal text up to the column's 2^64-1.
+function isActionIndex(v){
+    if(typeof v === 'number') return Number.isSafeInteger(v) && v >= 0;
+    return typeof v === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(v) && BigInt(v) <= 18446744073709551615n;
+}
+
 // Render a decoded key value for a log line, so raw bytes never reach the log.
 function keyValueLabel(v){
     return Buffer.isBuffer(v) ? '0x' + v.toString('hex') : v;
@@ -377,9 +384,9 @@ class ClientApplier {
         assertSourceTables('linked_files', tables, (this.db && this.db.dbType) || 'indexer');
         const rows = tables.mappings_files;
         if(!rows || rows.length === 0) return;
-        if(rows.some(row => row.action_index === undefined || row.action_index === null))
-            throw new Error('Linked file row is missing its action_index');
-        const files = [...new Set(rows.map(row => row.action_index))];
+        if(rows.some(row => !isActionIndex(row.action_index)))
+            throw new Error('Linked file row is missing its action_index or carries an invalid one');
+        const files = [...new Map(rows.map(row => [String(row.action_index), row.action_index])).values()];
         for(let i = 0; i < files.length; i += 500)
             await this.db.deleteRowsByKeyValues('mappings_files', 'action_index', files.slice(i, i + 500));
         await this.insertRows('mappings_files', rows);
