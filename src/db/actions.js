@@ -154,6 +154,27 @@ module.exports = {
         return await this.doQuery(query, [block_index], conn);
     },
 
+    // Every mapping row of each file below beforeActionIndex that a link in the action
+    // range names. A LINK writes its row under the older FILE's action_index, so the
+    // block that carries the link is not the row's own block. The indexer maps a file
+    // only when both sides of the link are on its own coin, so a side on another chain
+    // never names a file here; without a coin both sides must still share one.
+    // The named files are a derived table that drives the join, read once per call.
+    async findLinkedFileMappingsBelow(firstActionIndex, lastActionIndex, beforeActionIndex, coin, conn){
+        const range = lastActionIndex == null ? 'l.action_index >= ?' : 'l.action_index BETWEEN ? AND ?';
+        const args = lastActionIndex == null ? [firstActionIndex] : [firstActionIndex, lastActionIndex];
+        args.push(beforeActionIndex);
+        if(coin != null) args.push(coin);
+        const side = (column) => 'SELECT l.' + column + ' AS file_index FROM links l ' +
+            (coin == null ? '' : 'JOIN index_coins c ON c.id = l.coin1_id ') +
+            'WHERE ' + range + ' AND l.coin2_id = l.coin1_id AND l.' + column + ' < ?' +
+            (coin == null ? '' : ' AND c.coin = ?');
+        return await this.doQuery(
+            'SELECT m.* FROM (' + side('coin1_action_index') + ' UNION ' + side('coin2_action_index') + ') u ' +
+            'JOIN mappings_files m ON m.action_index = u.file_index ORDER BY m.action_index, m.type_id, m.id',
+            [...args, ...args], conn);
+    },
+
     // Discover in ONE round-trip which action-scoped tables actually carry rows in a
     // block, so the payload builder can fetch only those. Without it buildBlockPayload
     // issues getActionScopedRows once per table in the lifecycle registry (86 today),

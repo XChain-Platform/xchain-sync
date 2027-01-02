@@ -31,11 +31,16 @@ const FORBIDDEN = new Set([
 // List the snapshot-class indexer tables a live block may carry beside its data map.
 const SNAPSHOT_ROW_TABLES = Object.freeze(['pubkeys']);
 
+// List the tables whose rows an older file gains through a later link.
+const LINKED_FILE_TABLES = Object.freeze(['mappings_files']);
+
 function allowedTables(channel, dbType){
     if(channel === 'updated_rows')
         return dbType === 'decoder' ? new Set() : new Set(UPDATED_ROWS_TABLES);
     if(channel === 'snapshot_rows')
         return dbType === 'decoder' ? new Set() : new Set(SNAPSHOT_ROW_TABLES);
+    if(channel === 'linked_files')
+        return dbType === 'decoder' ? new Set() : new Set(LINKED_FILE_TABLES);
     const allowed = new Set(replicatedTables.getReplicatedTables(dbType));
     if(channel === 'incremental' && dbType === 'decoder'){
         for(const table of decoderIncrementalSets().fullDump) allowed.add(table);
