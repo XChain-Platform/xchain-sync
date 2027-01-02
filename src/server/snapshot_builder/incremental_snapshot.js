@@ -112,8 +112,7 @@ module.exports = {
             await writer.write('{"schema_version":' + schemaVersion + ',"block_height":' + lastBlock + ',"since_block":' + sinceBlock + ',"tables":{');
             const firstActionIndex = await this.streamIncrementalTables(writer, db, dbType, sinceBlock, lastBlock, conn, skipLookups);
             await writer.write('}');
-            await this.writeIncrementalUpdatedRows(writer, db, dbType, sinceBlock, lastBlock, coin, conn,
-                resolveIncrementalNetwork(db, opts));
+            await this.writeIncrementalUpdatedRows(writer, db, dbType, sinceBlock, lastBlock, coin, conn, resolveIncrementalNetwork(db, opts));
             await this.writeLinkedFileRows(writer, db, dbType, firstActionIndex, coin, conn);
             await writer.write('}');
             await db.commitReadSnapshot(conn);

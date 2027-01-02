@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The linked file tests are split into smaller parts.
+
 ### Fixed
 
 - A block with many actions no longer stops a copy on the read of its changed tokens.

@@ -275,7 +275,10 @@ function registerRepairRouteTests(){
         assert.deepStrictEqual(result, { block_height: 100, rows: [{ action_index: 7 }] });
         assert.match(axios.get.firstCall.args[0], /\/snapshot-table\/indexer\/bitcoin\/mainnet\/mappings_actions$/);
     });
+}
 
+// Which sweeps may spend one of the three repair attempts.
+function registerRepairAttemptTests(){
     it('spends no attempt on a source that does not serve the table for repair yet', async function(){
         const refused = new Error('Request failed with status code 400');
         refused.response = { status: 400, data: Buffer.from(JSON.stringify({
@@ -337,6 +340,7 @@ describe('ClientSync', function(){
         registerCommittedTipGuardTests();
         registerLegacySnapshotSchemaTests();
         registerRepairRouteTests();
+        registerRepairAttemptTests();
         registerRegistryTests();
     });
 });
