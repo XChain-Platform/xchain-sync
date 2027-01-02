@@ -22,7 +22,6 @@ const zlib = require('zlib');
 const { SCHEMA_VERSION } = require('../../schema/version');
 const { encodeRow, bigIntReplacer } = require('../../util/wire_codec');
 const replicatedTables = require('../../schema/replicated_tables');
-const tableLifecycle = require('../../table_lifecycle');
 const { SnapshotStreamWriter } = require('./stream_writer');
 
 // Default + ceiling page sizes for streamTableRowsById. The ceiling bounds the
@@ -32,8 +31,7 @@ const ROWS_PAGE_DEFAULT = 50000;
 const ROWS_PAGE_MAX = 100000;
 
 const REISSUING_LOOKUPS = new Set(['index_addresses', 'index_tickers']);
-const REPAIR_REPLACE_TABLES = new Set(tableLifecycle.tablesWhere(t =>
-    t.replication === 'stream:action' && t.replicaRepair === 'replace'));
+const REPAIR_REPLACE_TABLES = new Set(replicatedTables.REPLACE_REPAIR_TABLES);
 
 // The optional max_block query bound: ids in these tables are minted in block order
 // and reissued on a reorg, so a page never carries a row from above the caller's tip.

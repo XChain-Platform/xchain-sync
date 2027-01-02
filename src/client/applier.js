@@ -110,6 +110,13 @@ function sameKeyValue(a, b){
     return a === b;
 }
 
+// Accept an action_index in the two forms a BIGINT UNSIGNED column arrives in (wire_codec.js
+// bigIntTypeCast): a safe whole number, or plain decimal text up to the column's 2^64-1.
+function isActionIndex(v){
+    if(typeof v === 'number') return Number.isSafeInteger(v) && v >= 0;
+    return typeof v === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(v) && BigInt(v) <= 18446744073709551615n;
+}
+
 // Render a decoded key value for a log line, so raw bytes never reach the log.
 function keyValueLabel(v){
     return Buffer.isBuffer(v) ? '0x' + v.toString('hex') : v;
@@ -329,6 +336,7 @@ class ClientApplier {
             let data = payload.data;
             await this.insertBlockRows(data);
             await this.applySnapshotRows(payload.snapshot_rows);
+            await this.applyLinkedFiles(payload.linked_files);
             let dbType = (this.db && this.db.dbType) || 'indexer';
             if(dbType === 'indexer'){
                 await this.applyIndexerBlockState(payload, data);
@@ -366,6 +374,22 @@ class ClientApplier {
                 this.ignoreSchemaGap(e);
             }
         }
+    }
+
+    // Replace the mapping rows of exactly the files a payload's linked_files names. Each
+    // file arrives with every row it has, so a row this replica already holds is never
+    // doubled. Ordinary mappings_files rows keep their plain insert.
+    async applyLinkedFiles(tables){
+        if(!tables || typeof tables !== 'object') return;
+        assertSourceTables('linked_files', tables, (this.db && this.db.dbType) || 'indexer');
+        const rows = tables.mappings_files;
+        if(!rows || rows.length === 0) return;
+        if(rows.some(row => !isActionIndex(row.action_index)))
+            throw new Error('Linked file row is missing its action_index or carries an invalid one');
+        const files = [...new Map(rows.map(row => [String(row.action_index), row.action_index])).values()];
+        for(let i = 0; i < files.length; i += 500)
+            await this.db.deleteRowsByKeyValues('mappings_files', 'action_index', files.slice(i, i + 500));
+        await this.insertRows('mappings_files', rows);
     }
 
     async applyIndexerBlockState(payload, data){
@@ -825,6 +849,7 @@ class ClientApplier {
         try {
             let changedMerkleEpochs = await this.changedMerkleEpochRanges(snapshotData.tables.merkle_epochs);
             await this.insertSnapshotTables(snapshotData.tables, opts);
+            await this.applyLinkedFiles(snapshotData.linked_files);
             // Rebuild balances if this snapshot touched credits/debits. The
             // incremental catch-up inserts new credit/debit rows, but the
             // balances table is a derived aggregate. Without recomputing it

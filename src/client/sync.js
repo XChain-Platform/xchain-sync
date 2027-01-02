@@ -71,10 +71,9 @@ const envConfig = require('../config');
 // also reads, so the count and content checks cannot disagree about a table.
 const OPERATIONAL_LOG_TABLES = new Set(replicatedTables.OPERATIONAL_LOG_TABLES);
 const REISSUING_LOOKUPS = new Set(['index_addresses', 'index_tickers']);
-// Stream tables the registry lets a replica replace wholesale when a count gap
-// persists (replicaRepair: 'replace'), and how many tries one gap gets.
-const REPLICA_GAP_REPLACE_TABLES = new Set(tableLifecycle.tablesWhere(t =>
-    t.replication === 'stream:action' && t.replicaRepair === 'replace'));
+// Stream tables a replica replaces wholesale when a count gap persists, and how many
+// tries one gap gets.
+const REPLICA_GAP_REPLACE_TABLES = new Set(replicatedTables.REPLACE_REPAIR_TABLES);
 const REPLICA_STREAM_REPAIR_ATTEMPTS = 3;
 // Synthetic holds that mean durable state could not be read, so an operator clear
 // drops the in-memory flag and touches nothing in the database.
@@ -3648,10 +3647,10 @@ class ClientSync {
         return new Set([...shortLookups, ...shortStreams]);
     }
 
-    // The short stream tables to replace this sweep: marked replicaRepair 'replace' in
-    // the registry, short for one sweep less than the alert threshold (a one-sweep lag
-    // heals by itself and is never touched), and under the attempt cap, since each try
-    // downloads the whole snapshot. A truncated replica holds only its retained window,
+    // The short stream tables to replace this sweep: in REPLACE_REPAIR_TABLES, short for
+    // one sweep less than the alert threshold (a one-sweep lag heals by itself and is
+    // never touched), and under the attempt cap, since each try downloads the whole
+    // table. A truncated replica holds only its retained window,
     // which can never match the source's full-history count, so it never repairs.
     persistentRepairableStreams(shortfalls){
         if(this.dbType !== 'indexer' || this.isTruncated()) return new Set();
@@ -3723,6 +3722,18 @@ class ClientSync {
         }
     }
 
+    // True when the source answered that it does not serve this table for repair: an
+    // older source whose repair list is shorter than this client's.
+    repairTableRefused(error){
+        if(!error || !error.response || error.response.status !== 400) return false;
+        let data = error.response.data;
+        if(Buffer.isBuffer(data)) data = data.toString();
+        if(typeof data === 'string'){
+            try { data = JSON.parse(data); } catch(e){ return false; }
+        }
+        return !!data && data.code === 'REPAIR_TABLE_NOT_ALLOWED';
+    }
+
     repairFailureMessage(error){
         let message = error && error.message ? error.message : String(error);
         if(/maxContentLength|content length|larger than max/i.test(message))
@@ -3732,7 +3743,8 @@ class ClientSync {
 
     // Re-read each table through its bounded repair route and replace the replica's
     // rows only when the source height, replica branch, and observed count still match.
-    // Older sources use the legacy full snapshot path until they are upgraded.
+    // Older sources use the legacy full snapshot path until they are upgraded. A table the
+    // source refuses leaves `tables`, so it costs no attempt and is asked for again.
     async repairShortStreams(source, tables, shortfalls){
         try {
             let expected = new Map((shortfalls || []).filter(m => m && tables.has(m.table))
@@ -3740,7 +3752,15 @@ class ClientSync {
             for(let table of tables){
                 let height = this.lastAppliedBlock;
                 let reorgGeneration = this._reorgGeneration;
-                let repair = await this.downloadRepairTableCompatible(source, table);
+                let repair;
+                try {
+                    repair = await this.downloadRepairTableCompatible(source, table);
+                } catch(e){
+                    if(!this.repairTableRefused(e)) throw e;
+                    tables.delete(table);
+                    getLogger().warn('Stream-table repair waits: ' + source + ' does not serve ' + table + ' for repair yet.');
+                    continue;
+                }
                 if(Number(repair.block_height) !== Number(height)){
                     getLogger().warn('Stream-table repair skipped: source moved from block ' +
                         height + ' to ' + repair.block_height + ' during the repair read.');

@@ -179,6 +179,8 @@ module.exports = {
      * block-range predicate drives from actions into each table's index instead of
      * materializing all three ledgers first. UNION, not UNION ALL, keeps the tick
      * set distinct.
+     * The UNION is a derived table that drives the join: inside IN (...) MariaDB
+     * runs it again for every tokens row. ORDER BY keeps rows in tokens id order.
      *
      * @param {number} from   first block of the window, inclusive
      * @param {number} to     last block of the window, inclusive
@@ -187,7 +189,7 @@ module.exports = {
      */
     async findLedgerTouchedTokens(from, to, conn){
         return await this.doQuery(
-            "SELECT t.* FROM `tokens` t WHERE t.tick_id IN (" +
+            "SELECT t.* FROM (" +
                 "SELECT c.tick_id FROM credits c JOIN actions a ON a.action_index = c.action_index " +
                     "WHERE a.block_index BETWEEN ? AND ? AND c.tick_id IS NOT NULL " +
                 "UNION " +
@@ -195,7 +197,8 @@ module.exports = {
                     "WHERE a.block_index BETWEEN ? AND ? AND d.tick_id IS NOT NULL " +
                 "UNION " +
                 "SELECT e.tick_id FROM escrows e JOIN actions a ON a.action_index = e.action_index " +
-                    "WHERE a.block_index BETWEEN ? AND ? AND e.tick_id IS NOT NULL)",
+                    "WHERE a.block_index BETWEEN ? AND ? AND e.tick_id IS NOT NULL" +
+            ") u JOIN `tokens` t ON t.tick_id = u.tick_id ORDER BY t.id",
             [from, to, from, to, from, to], conn);
     },
 
